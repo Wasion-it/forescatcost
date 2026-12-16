@@ -23,7 +23,7 @@ export function DetalheImportacao() {
   const [fechando, setFechando] = useState<CalculoItem | null>(null);
   const [animar, setAnimar] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
-  const [exportando, setExportando] = useState<"completo" | "impostos" | null>(null);
+  const [exportando, setExportando] = useState(false);
   const [erroExport, setErroExport] = useState<unknown>(null);
 
   const imp = useQuery({ queryKey: ["importacao", id], queryFn: () => api.get<Importacao>(`/importacoes/${id}`) });
@@ -44,24 +44,18 @@ export function DetalheImportacao() {
     }
   }, [params, imp.data, setParams]);
 
-  async function exportar(modo: "completo" | "impostos") {
+  async function exportar() {
     if (!imp.data?.calculo_vigente) return;
-    setExportando(modo);
+    setExportando(true);
     setErroExport(null);
     try {
       const { numero_processo, calculo_vigente } = imp.data;
-      const v = calculo_vigente.numero_versao;
-      if (modo === "impostos") {
-        await baixar(`/importacoes/${id}/impostos/excel`, `impostos-${numero_processo}-v${v}.xlsx`);
-        setAviso("Planilha de impostos exportada.");
-      } else {
-        await baixar(`/importacoes/${id}/excel`, `provisao-${numero_processo}-v${v}.xlsx`);
-        setAviso("Planilha exportada.");
-      }
+      await baixar(`/importacoes/${id}/excel`, `provisao-${numero_processo}-v${calculo_vigente.numero_versao}.xlsx`);
+      setAviso("Planilha exportada.");
     } catch (e) {
       setErroExport(e);
     } finally {
-      setExportando(null);
+      setExportando(false);
     }
   }
 
@@ -145,24 +139,14 @@ export function DetalheImportacao() {
               </button>
             )}
             {i.calculo_vigente && (
-              <>
-                <button
-                  className="botao"
-                  onClick={() => exportar("impostos")}
-                  disabled={exportando !== null}
-                  title={`Somente impostos do processo, com base de cálculo, alíquota, provisionado, + ${MARGEM_PROVISAO_PCT}% e realizado`}
-                >
-                  {exportando === "impostos" ? "Exportando…" : "Exportar impostos"}
-                </button>
-                <button
-                  className="botao"
-                  onClick={() => exportar("completo")}
-                  disabled={exportando !== null}
-                  title={`Itens da despesa com o provisionado e o provisionado + ${MARGEM_PROVISAO_PCT}%`}
-                >
-                  {exportando === "completo" ? "Exportando…" : "Exportar Excel"}
-                </button>
-              </>
+              <button
+                className="botao"
+                onClick={exportar}
+                disabled={exportando}
+                title={`Planilha completa do processo com impostos (base de cálculo e alíquota), demais despesas, provisionado + ${MARGEM_PROVISAO_PCT}% e realizado`}
+              >
+                {exportando ? "Exportando…" : "Exportar Excel"}
+              </button>
             )}
             {!congelado && pode(PERM.calcular) && (
               <button className="botao botao-primario" onClick={() => setCalculando(true)}>

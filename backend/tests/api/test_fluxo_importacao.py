@@ -432,10 +432,11 @@ def test_dashboard(client, financeiro):
     assert len(corpo["serie"]) == 12
 
 
-def test_excel_impostos_da_importacao(client, pcm, financeiro, payload):
+def test_excel_unificado_da_importacao_com_base_e_aliquota_nos_impostos(
+    client, pcm, financeiro, payload
+):
     imp = _criar(client, pcm, {**payload, "numero_ip": f"IP-26-{next(_seq):04d}"})
-    # Sem cálculo vigente não há impostos a exportar
-    sem_calc = client.get(f"/api/v1/importacoes/{imp['id']}/impostos/excel", headers=financeiro)
+    sem_calc = client.get(f"/api/v1/importacoes/{imp['id']}/excel", headers=financeiro)
     assert sem_calc.status_code == 422
 
     client.post(f"/api/v1/importacoes/{imp['id']}/calculos", json={}, headers=pcm)
@@ -446,19 +447,18 @@ def test_excel_impostos_da_importacao(client, pcm, financeiro, payload):
         headers=pcm,
     )
 
-    r = client.get(f"/api/v1/importacoes/{imp['id']}/impostos/excel", headers=financeiro)
+    r = client.get(f"/api/v1/importacoes/{imp['id']}/excel", headers=financeiro)
     assert r.status_code == 200
-    assert f"impostos-{imp['numero_processo']}-v1.xlsx" in r.headers["content-disposition"]
+    assert f"provisao-{imp['numero_processo']}-v1.xlsx" in r.headers["content-disposition"]
 
     wb = load_workbook(io.BytesIO(r.content))
-    assert wb.sheetnames == ["Impostos"]
+    assert wb.sheetnames == ["Provisão"]
     ws = wb.active
 
-    # Encontra a linha de cabeçalho da tabela de impostos
-    linha_cab = next(lin for lin in range(1, ws.max_row + 1) if ws.cell(lin, 1).value == "Imposto")
+    linha_cab = next(lin for lin in range(1, ws.max_row + 1) if ws.cell(lin, 1).value == "Item")
     cabecalho = [c.value for c in ws[linha_cab]]
     assert cabecalho[:7] == [
-        "Imposto",
+        "Item",
         "Base de cálculo",
         "Alíquota",
         "Competência",
@@ -468,21 +468,27 @@ def test_excel_impostos_da_importacao(client, pcm, financeiro, payload):
     ]
 
     ultima = ws.max_row
-    assert ws.cell(ultima, 1).value == "Total dos impostos"
+    assert ws.cell(ultima, 1).value == "Total"
 
     linhas = {
         ws.cell(lin, 1).value: [ws.cell(lin, col).value for col in range(1, 11)]
         for lin in range(linha_cab + 1, ultima)
     }
-    # Somente o grupo IMPOSTO entra (sem TCIF, frete, armazenagem ou despachante)
-    assert set(linhas.keys()) == {
+    # Todos os grupos juntos na mesma aba, com base e alíquota preenchidas nos impostos
+    assert {
+        "Impostos",
         "Imposto de Importação (suspenso)",
-        "IPI (suspenso)",
         "PIS importação",
-        "COFINS importação",
         "Taxa Siscomex",
         "ICMS",
-    }
+        "Taxas",
+        "TCIF (SUFRAMA)",
+        "Frete, transporte e armazenagem",
+        "Frete internacional",
+        "Serviços",
+        "Despachante",
+    } <= set(linhas.keys())
+
     ii_row = linhas["Imposto de Importação (suspenso)"]
     pis_row = linhas["PIS importação"]
     assert Decimal(str(ii_row[1])).quantize(Decimal("0.01")) == Decimal("60000.00")
@@ -496,14 +502,12 @@ def test_excel_impostos_da_importacao(client, pcm, financeiro, payload):
     assert linhas["Taxa Siscomex"][2] == "Valor informado"
     assert Decimal(str(linhas["ICMS"][1])).quantize(Decimal("0.01")) == Decimal("84005.29")
     assert Decimal(str(linhas["ICMS"][2])).quantize(Decimal("0.01")) == Decimal("0.20")
+    # Itens fora do grupo Impostos deixam Base de cálculo e Alíquota em branco
+    assert linhas["Frete internacional"][1] is None
+    assert linhas["Frete internacional"][2] is None
+    # Subtotal do grupo Impostos já soma o realizado fechado do grupo
+    assert Decimal(str(linhas["Impostos"][8])).quantize(Decimal("0.01")) == Decimal("1260.00")
 
-    soma_impostos = sum(
-        (
-            Decimal(i["valor"])
-            for i in det["calculo_vigente"]["itens"]
-            if i["compoe_provisao"] and i["natureza"] == "IMPOSTO"
-        ),
-        Decimal(0),
-    )
-    assert Decimal(str(ws.cell(ultima, 5).value)).quantize(Decimal("0.01")) == soma_impostos
+    total_prov = Decimal(det["calculo_vigente"]["total_provisionado"])
+    assert Decimal(str(ws.cell(ultima, 5).value)).quantize(Decimal("0.01")) == total_prov
     assert Decimal(str(ws.cell(ultima, 9).value)).quantize(Decimal("0.01")) == Decimal("1260.00")

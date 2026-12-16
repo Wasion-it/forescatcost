@@ -95,6 +95,7 @@ class _Formatos:
         self.cab_num = wb.add_format({**cab, "align": "right"})
         self.grupo = wb.add_format(grupo)
         self.grupo_moeda = wb.add_format({**grupo, "num_format": MOEDA})
+        self.grupo_dif = wb.add_format({**grupo, "num_format": DIFERENCA})
         self.texto = wb.add_format({"border": 1})
         self.texto_dir = wb.add_format({"border": 1, "align": "right"})
         self.link = wb.add_format({"border": 1, "font_color": "#0B5C7A", "underline": 1})
@@ -104,127 +105,6 @@ class _Formatos:
         self.total_txt = wb.add_format(total)
         self.total = wb.add_format({**total, "num_format": MOEDA})
         self.total_dif = wb.add_format({**total, "num_format": DIFERENCA})
-
-
-def _escrever_processo(
-    ws: Worksheet, f: _Formatos, p: Processo, emitido: str, voltar: str | None = None
-) -> Totais:
-    """Aba de um processo: dados, itens por grupo (provisionado, + margem, fatura) e total."""
-    imp, calculo = p.imp, p.calculo
-    assert calculo is not None
-    ws.write(0, 0, f"Provisão do processo {imp.numero_processo}", f.titulo)
-    if voltar:
-        ws.write_url(0, 3, f"internal:'{voltar}'!A1", string="Voltar ao resumo")
-    base = [i for i in calculo.itens if not i.compoe_provisao]
-    calculado_em = calculo.calculado_em.astimezone(FUSO)
-    info: list[tuple[str, str | Decimal]] = [
-        ("IP", imp.numero_ip or "IP ainda não gerada"),
-        ("Número da invoice", imp.numero_invoice or "–"),
-        *([("Provisão baseada em", imp.origem.numero_processo)] if imp.origem is not None else []),
-        ("Tipo de importação", imp.tipo_importacao.nome),
-        ("Modal", "Marítimo" if imp.modal == "MARITIMO" else "Aéreo"),
-        ("Data da IP", _data(imp.data_ip)),
-        ("Data prevista", _data(imp.data_prevista)),
-        ("Situação", STATUS.get(imp.status, imp.status)),
-        (
-            "Cálculo",
-            f"versão {calculo.numero_versao}, de {calculado_em:%d/%m/%Y %H:%M}"
-            + (f" por {calculo.usuario.nome}" if calculo.usuario else ""),
-        ),
-        *[(f"{i.componente_nome} (base de cálculo)", i.valor) for i in base],
-        ("Margem sobre o provisionado", f"{MARGEM_PROVISAO_PCT}% em cada item"),
-        ("Emitido em", emitido),
-    ]
-    linha = 2
-    for rotulo, valor in info:
-        ws.write(linha, 0, rotulo, f.rotulo)
-        if isinstance(valor, Decimal):
-            ws.write_number(linha, 1, float(valor), f.info_moeda)
-        else:
-            ws.write(linha, 1, valor, f.info)
-        linha += 1
-
-    linha += 1
-    cabecalho = [
-        ("Item", f.cab),
-        ("Competência", f.cab),
-        ("Provisionado", f.cab_num),
-        (f"Provisionado + {MARGEM_PROVISAO_PCT}%", f.cab_num),
-        ("Situação", f.cab),
-        ("Nº da fatura", f.cab),
-        ("Realizado", f.cab_num),
-        (f"Diferença (realizado − provisionado + {MARGEM_PROVISAO_PCT}%)", f.cab_num),
-    ]
-    for col, (texto, fmt) in enumerate(cabecalho):
-        ws.write(linha, col, texto, fmt)
-    linha_cabecalho = linha
-
-    por_codigo = {d.componente_codigo: d for d in p.fechadas}
-    t = Totais(Decimal(0), Decimal(0), Decimal(0), Decimal(0), 0, 0)
-    for natureza, titulo in GRUPOS:
-        itens = [i for i in calculo.itens if i.compoe_provisao and i.natureza == natureza]
-        if not itens:
-            continue
-        sub_prov = sum((i.valor for i in itens), Decimal(0))
-        sub_margem = sum((com_margem(i.valor) for i in itens), Decimal(0))
-        linha += 1
-        ws.write(linha, 0, titulo, f.grupo)
-        ws.write(linha, 1, "", f.grupo)
-        ws.write_number(linha, 2, float(sub_prov), f.grupo_moeda)
-        ws.write_number(linha, 3, float(sub_margem), f.grupo_moeda)
-        for col in range(4, 8):
-            ws.write(linha, col, "", f.grupo)
-        for item in sorted(itens, key=lambda i: i.ordem):
-            linha += 1
-            nome = item.componente_nome
-            if item.memoria.get("suspenso"):
-                nome += " (suspenso)"
-            ws.write(linha, 0, nome, f.texto)
-            ws.write(linha, 1, f"{item.competencia:%m/%Y}", f.texto)
-            ws.write_number(linha, 2, float(item.valor), f.moeda)
-            ws.write_number(linha, 3, float(com_margem(item.valor)), f.moeda)
-            fechada = por_codigo.get(item.componente_codigo)
-            if fechada:
-                diferenca = fechada.valor - com_margem(item.valor)
-                ws.write(linha, 4, "Fechada", f.texto)
-                ws.write(linha, 5, fechada.numero_fatura, f.texto)
-                ws.write_number(linha, 6, float(fechada.valor), f.moeda)
-                ws.write_number(linha, 7, float(diferenca), f.dif)
-                t.realizado += fechada.valor
-                t.diferenca += diferenca
-                t.fechados += 1
-            else:
-                ws.write(linha, 4, "Pendente", f.texto)
-                for col in range(5, 8):
-                    ws.write(linha, col, "", f.texto)
-                t.pendentes += 1
-        t.provisionado += sub_prov
-        t.com_margem += sub_margem
-
-    linha += 1
-    ws.write(linha, 0, "Total", f.total_txt)
-    ws.write(linha, 1, "", f.total_txt)
-    ws.write_number(linha, 2, float(t.provisionado), f.total)
-    ws.write_number(linha, 3, float(t.com_margem), f.total)
-    parcial = t.fechados and t.pendentes
-    ws.write(linha, 4, f"{t.pendentes} pendente(s)" if parcial else "", f.total_txt)
-    ws.write(linha, 5, "", f.total_txt)
-    if t.fechados:
-        # Realizado e diferença somam só os itens já fechados
-        ws.write_number(linha, 6, float(t.realizado), f.total)
-        ws.write_number(linha, 7, float(t.diferenca), f.total_dif)
-    else:
-        ws.write(linha, 6, "", f.total_txt)
-        ws.write(linha, 7, "", f.total_txt)
-
-    ws.set_column(0, 0, 38)
-    ws.set_column(1, 1, 22)
-    ws.set_column(2, 3, 20)
-    ws.set_column(4, 5, 16)
-    ws.set_column(6, 6, 20)
-    ws.set_column(7, 7, 30)
-    ws.freeze_panes(linha_cabecalho + 1, 1)
-    return t
 
 
 def _base_e_aliquota_imposto(
@@ -279,36 +159,15 @@ def _base_e_aliquota_imposto(
     )
 
 
-def gerar_excel(
-    imp: Importacao,
-    calculo: Calculo,
-    fechadas: list[DespesaFechada],
-    emitido_por: str,
-) -> bytes:
-    buffer = io.BytesIO()
-    wb = xlsxwriter.Workbook(buffer, {"in_memory": True})
-    ws = wb.add_worksheet("Provisão")
-    _escrever_processo(
-        ws, _Formatos(wb), Processo(imp, calculo, fechadas), f"{_agora()} por {emitido_por}"
-    )
-    wb.close()
-    return buffer.getvalue()
-
-
-def gerar_excel_impostos(
-    imp: Importacao,
-    calculo: Calculo,
-    fechadas: list[DespesaFechada],
-    emitido_por: str,
-) -> bytes:
-    """Planilha somente com os impostos do processo, com base de cálculo e alíquota."""
-    buffer = io.BytesIO()
-    wb = xlsxwriter.Workbook(buffer, {"in_memory": True})
-    ws = wb.add_worksheet("Impostos")
-    f = _Formatos(wb)
-    emitido = f"{_agora()} por {emitido_por}"
-
-    ws.write(0, 0, f"Impostos do processo {imp.numero_processo}", f.titulo)
+def _escrever_processo(
+    ws: Worksheet, f: _Formatos, p: Processo, emitido: str, voltar: str | None = None
+) -> Totais:
+    """Aba de um processo: dados, itens por grupo (base/alíquota, + margem, fatura) e total."""
+    imp, calculo = p.imp, p.calculo
+    assert calculo is not None
+    ws.write(0, 0, f"Provisão do processo {imp.numero_processo}", f.titulo)
+    if voltar:
+        ws.write_url(0, 3, f"internal:'{voltar}'!A1", string="Voltar ao resumo")
     base = [i for i in calculo.itens if not i.compoe_provisao]
     calculado_em = calculo.calculado_em.astimezone(FUSO)
     info: list[tuple[str, str | Decimal]] = [
@@ -325,7 +184,7 @@ def gerar_excel_impostos(
             f"versão {calculo.numero_versao}, de {calculado_em:%d/%m/%Y %H:%M}"
             + (f" por {calculo.usuario.nome}" if calculo.usuario else ""),
         ),
-        *[(f"{i.componente_nome} (base aduaneira)", i.valor) for i in base],
+        *[(f"{i.componente_nome} (base de cálculo)", i.valor) for i in base],
         ("Margem sobre o provisionado", f"{MARGEM_PROVISAO_PCT}% em cada item"),
         ("Emitido em", emitido),
     ]
@@ -340,7 +199,7 @@ def gerar_excel_impostos(
 
     linha += 1
     cabecalho = [
-        ("Imposto", f.cab),
+        ("Item", f.cab),
         ("Base de cálculo", f.cab_num),
         ("Alíquota", f.cab_num),
         ("Competência", f.cab),
@@ -356,54 +215,80 @@ def gerar_excel_impostos(
     linha_cabecalho = linha
 
     por_codigo_valor = {i.componente_codigo: i.valor for i in calculo.itens}
-    fechadas_por_codigo = {d.componente_codigo: d for d in fechadas}
-    impostos = sorted(
-        (i for i in calculo.itens if i.compoe_provisao and i.natureza == "IMPOSTO"),
-        key=lambda i: i.ordem,
-    )
-
+    por_codigo = {d.componente_codigo: d for d in p.fechadas}
     t = Totais(Decimal(0), Decimal(0), Decimal(0), Decimal(0), 0, 0)
-    for item in impostos:
+    for natureza, titulo in GRUPOS:
+        itens = [i for i in calculo.itens if i.compoe_provisao and i.natureza == natureza]
+        if not itens:
+            continue
+        sub_prov = sum((i.valor for i in itens), Decimal(0))
+        sub_margem = sum((com_margem(i.valor) for i in itens), Decimal(0))
+        fechados_grupo = [
+            (i, por_codigo[i.componente_codigo])
+            for i in itens
+            if i.componente_codigo in por_codigo
+        ]
         linha += 1
-        nome = item.componente_nome
-        if item.memoria.get("suspenso"):
-            nome += " (suspenso)"
-        base_calc, aliq = _base_e_aliquota_imposto(item, por_codigo_valor, imp)
-        margem = com_margem(item.valor)
+        ws.write(linha, 0, titulo, f.grupo)
+        for col in range(1, 4):
+            ws.write(linha, col, "", f.grupo)
+        ws.write_number(linha, 4, float(sub_prov), f.grupo_moeda)
+        ws.write_number(linha, 5, float(sub_margem), f.grupo_moeda)
+        ws.write(linha, 6, "", f.grupo)
+        ws.write(linha, 7, "", f.grupo)
+        if fechados_grupo:
+            sub_real = sum((d.valor for _, d in fechados_grupo), Decimal(0))
+            sub_dif = sum((d.valor - com_margem(i.valor) for i, d in fechados_grupo), Decimal(0))
+            ws.write_number(linha, 8, float(sub_real), f.grupo_moeda)
+            ws.write_number(linha, 9, float(sub_dif), f.grupo_dif)
+        else:
+            ws.write(linha, 8, "", f.grupo)
+            ws.write(linha, 9, "", f.grupo)
 
-        ws.write(linha, 0, nome, f.texto)
-        if base_calc is not None:
-            ws.write_number(linha, 1, float(base_calc), f.moeda)
-        else:
-            ws.write(linha, 1, "", f.texto)
-        if isinstance(aliq, Decimal):
-            ws.write_number(linha, 2, float(aliq), f.pct)
-        else:
-            ws.write(linha, 2, aliq, f.texto_dir)
-        ws.write(linha, 3, f"{item.competencia:%m/%Y}", f.texto)
-        ws.write_number(linha, 4, float(item.valor), f.moeda)
-        ws.write_number(linha, 5, float(margem), f.moeda)
+        for item in sorted(itens, key=lambda i: i.ordem):
+            linha += 1
+            nome = item.componente_nome
+            if item.memoria.get("suspenso"):
+                nome += " (suspenso)"
+            ws.write(linha, 0, nome, f.texto)
+            if natureza == "IMPOSTO":
+                base_calc, aliq = _base_e_aliquota_imposto(item, por_codigo_valor, imp)
+                if base_calc is not None:
+                    ws.write_number(linha, 1, float(base_calc), f.moeda)
+                else:
+                    ws.write(linha, 1, "", f.texto)
+                if isinstance(aliq, Decimal):
+                    ws.write_number(linha, 2, float(aliq), f.pct)
+                else:
+                    ws.write(linha, 2, aliq, f.texto_dir)
+            else:
+                ws.write(linha, 1, "", f.texto)
+                ws.write(linha, 2, "", f.texto)
 
-        fechada = fechadas_por_codigo.get(item.componente_codigo)
-        if fechada:
-            diferenca = fechada.valor - margem
-            ws.write(linha, 6, "Fechada", f.texto)
-            ws.write(linha, 7, fechada.numero_fatura, f.texto)
-            ws.write_number(linha, 8, float(fechada.valor), f.moeda)
-            ws.write_number(linha, 9, float(diferenca), f.dif)
-            t.realizado += fechada.valor
-            t.diferenca += diferenca
-            t.fechados += 1
-        else:
-            ws.write(linha, 6, "Pendente", f.texto)
-            for col in range(7, 10):
-                ws.write(linha, col, "", f.texto)
-            t.pendentes += 1
-        t.provisionado += item.valor
-        t.com_margem += margem
+            margem = com_margem(item.valor)
+            ws.write(linha, 3, f"{item.competencia:%m/%Y}", f.texto)
+            ws.write_number(linha, 4, float(item.valor), f.moeda)
+            ws.write_number(linha, 5, float(margem), f.moeda)
+            fechada = por_codigo.get(item.componente_codigo)
+            if fechada:
+                diferenca = fechada.valor - margem
+                ws.write(linha, 6, "Fechada", f.texto)
+                ws.write(linha, 7, fechada.numero_fatura, f.texto)
+                ws.write_number(linha, 8, float(fechada.valor), f.moeda)
+                ws.write_number(linha, 9, float(diferenca), f.dif)
+                t.realizado += fechada.valor
+                t.diferenca += diferenca
+                t.fechados += 1
+            else:
+                ws.write(linha, 6, "Pendente", f.texto)
+                for col in range(7, 10):
+                    ws.write(linha, col, "", f.texto)
+                t.pendentes += 1
+        t.provisionado += sub_prov
+        t.com_margem += sub_margem
 
     linha += 1
-    ws.write(linha, 0, "Total dos impostos", f.total_txt)
+    ws.write(linha, 0, "Total", f.total_txt)
     for col in range(1, 4):
         ws.write(linha, col, "", f.total_txt)
     ws.write_number(linha, 4, float(t.provisionado), f.total)
@@ -412,13 +297,14 @@ def gerar_excel_impostos(
     ws.write(linha, 6, f"{t.pendentes} pendente(s)" if parcial else "", f.total_txt)
     ws.write(linha, 7, "", f.total_txt)
     if t.fechados:
+        # Realizado e diferença somam só os itens já fechados
         ws.write_number(linha, 8, float(t.realizado), f.total)
         ws.write_number(linha, 9, float(t.diferenca), f.total_dif)
     else:
         ws.write(linha, 8, "", f.total_txt)
         ws.write(linha, 9, "", f.total_txt)
 
-    ws.set_column(0, 0, 36)
+    ws.set_column(0, 0, 38)
     ws.set_column(1, 2, 20)
     ws.set_column(3, 3, 15)
     ws.set_column(4, 5, 20)
@@ -426,6 +312,21 @@ def gerar_excel_impostos(
     ws.set_column(8, 8, 20)
     ws.set_column(9, 9, 30)
     ws.freeze_panes(linha_cabecalho + 1, 1)
+    return t
+
+
+def gerar_excel(
+    imp: Importacao,
+    calculo: Calculo,
+    fechadas: list[DespesaFechada],
+    emitido_por: str,
+) -> bytes:
+    buffer = io.BytesIO()
+    wb = xlsxwriter.Workbook(buffer, {"in_memory": True})
+    ws = wb.add_worksheet("Provisão")
+    _escrever_processo(
+        ws, _Formatos(wb), Processo(imp, calculo, fechadas), f"{_agora()} por {emitido_por}"
+    )
     wb.close()
     return buffer.getvalue()
 
