@@ -11,11 +11,11 @@ Imagens:
 
 A stack de produção inclui um PostgreSQL leve (`postgres:16-alpine`) como serviço `postgres`, acessível apenas pela rede overlay `forecast_internal` (nenhuma porta é publicada no host). Backend e frontend continuam stateless.
 
-## Deploy de produção em um clique
+## Deploy contínuo em produção
 
-O workflow `Publicação de produção` segue o mesmo padrão operacional do Sistema-RH. O disparo é manual em **Actions → Publicação de produção → Run workflow** e não exige informar uma tag manualmente.
+O workflow `Publicação de produção` dispara **automaticamente a cada `push` (ou merge) na branch `main`**, mantendo também o disparo manual opcional em **Actions → Publicação de produção → Run workflow**.
 
-A execução usa automaticamente o commit selecionado no GitHub Actions e gera a tag imutável `sha-${github.sha}`. A sequência é:
+A execução usa automaticamente o commit da `main` no GitHub Actions e gera a tag imutável `sha-${github.sha}`. A sequência é:
 
 1. preparar o ambiente `prod`;
 2. executar testes backend/frontend;

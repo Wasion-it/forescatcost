@@ -1,6 +1,9 @@
 name: Publicação de produção
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -95,7 +98,7 @@ jobs:
           {
             echo '## Publicação de produção - Forecast'
             echo ''
-            echo '- Disparo: manual via workflow_dispatch'
+            echo "- Disparo: ${{ github.event_name }}"
             echo "- Projeto: ${{ needs.setup.outputs.project }}"
             echo "- Ambiente: ${{ needs.setup.outputs.environment }}"
             echo "- Testes: ${{ needs.test.result }}"
