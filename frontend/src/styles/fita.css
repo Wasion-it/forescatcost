@@ -1,7 +1,7 @@
-/* Fita de cálculo: a cascata do CIF ao total. Único elemento com ênfase visual forte. */
+/* Fita de cálculo: cascata do CIF ao total provisionado, alinhada à paleta Wasion América. */
 
 .fita {
-  --cor-barra: var(--solimoes);
+  --cor-barra: var(--azul);
 }
 
 .fita-base {
@@ -9,34 +9,36 @@
   justify-content: space-between;
   align-items: flex-end;
   gap: var(--e-4);
-  padding: var(--e-4) var(--e-5);
-  background: var(--negro);
-  color: #d5dedd;
-  border-radius: var(--r-painel) var(--r-painel) 0 0;
+  padding: 18px var(--e-5);
+  background: linear-gradient(135deg, var(--azul-noite) 0%, var(--azul) 100%);
+  color: #dbe6fb;
 }
 
 .fita-base strong {
   display: block;
   color: var(--papel);
-  font-family: var(--fonte-estreita);
-  font-size: var(--t-xl);
-  font-weight: 500;
+  font-size: var(--t-lg);
+  font-weight: 600;
+  margin-top: 2px;
 }
 
 .fita-base-rotulo {
   display: block;
   font-size: var(--t-xs);
-  color: #9fb0ae;
+  font-weight: 500;
+  color: #b4c8f3;
 }
 
 .fita-base code {
-  color: #9fb0ae;
+  display: inline-block;
+  margin-top: 4px;
+  color: #c5d6f8;
 }
 
 .fita-base-valor {
   font-family: var(--fonte-estreita);
-  font-size: var(--t-2xl);
-  font-weight: 500;
+  font-size: 1.75rem;
+  font-weight: 600;
   color: var(--papel);
 }
 
@@ -45,13 +47,11 @@
   border-bottom: 1px solid var(--linha-fraca);
 }
 
-/* Colunas de valores (provisionado, com margem e, com despesa fechada, realizado e diferença):
-   cabeçalho, topo dos grupos e linhas usam a mesma grade */
 .fita-linha summary,
 .fita-colunas,
 .fita-grupo-topo {
   display: grid;
-  grid-template-columns: minmax(150px, 1.1fr) minmax(100px, 2fr) repeat(2, minmax(96px, auto));
+  grid-template-columns: minmax(150px, 1.15fr) minmax(100px, 2fr) repeat(2, minmax(96px, auto));
   align-items: center;
   gap: var(--e-4);
 }
@@ -66,21 +66,22 @@
 }
 
 .fita-grupo-topo h3 {
-  font-family: var(--fonte-estreita);
-  font-size: var(--t-md);
-  font-weight: 500;
+  font-size: var(--t-sm);
+  font-weight: 600;
   color: var(--tinta-suave);
 }
 
 .fita-grupo-topo .num {
   font-size: var(--t-sm);
+  font-weight: 600;
   color: var(--tinta-suave);
 }
 
 .fita-linha summary {
-  padding: 7px var(--e-5);
+  padding: 8px var(--e-5);
   cursor: pointer;
   list-style: none;
+  transition: background-color 120ms ease;
 }
 
 .fita-linha summary::-webkit-details-marker {
@@ -89,11 +90,12 @@
 
 .fita-linha summary:hover,
 .fita-linha[open] summary {
-  background: #f7f6f0;
+  background: #f5f8fe;
 }
 
 .fita-nome {
   font-weight: 500;
+  color: var(--grafite);
   display: flex;
   flex-direction: column;
 }
@@ -105,13 +107,12 @@
   gap: var(--e-2);
 }
 
-/* Selo de suspensão: texto e contorno, sem depender só da cor */
 .fita-suspenso {
-  padding: 0 6px;
-  border: 1px solid var(--agua);
-  border-radius: var(--r-controle);
-  background: var(--agua-claro);
-  color: var(--negro-2);
+  padding: 0 7px;
+  border: 1px solid var(--azul-borda);
+  border-radius: 999px;
+  background: var(--azul-claro);
+  color: var(--azul);
   font-size: var(--t-xs);
   font-weight: 600;
   line-height: 1.5;
@@ -120,15 +121,14 @@
 .fita-competencia {
   font-size: var(--t-xs);
   font-weight: 500;
-  color: var(--solimoes-escuro);
+  color: var(--ambar-escuro);
 }
 
-/* Trilha horizontal: a barra começa no acumulado anterior e ocupa a parcela do componente */
 .fita-trilha {
   position: relative;
-  height: 14px;
-  background: linear-gradient(var(--linha-fraca), var(--linha-fraca)) center / 100% 1px no-repeat;
-  border-radius: 2px;
+  height: 12px;
+  background: linear-gradient(var(--linha), var(--linha)) center / 100% 1px no-repeat;
+  border-radius: 3px;
 }
 
 .fita-barra {
@@ -136,16 +136,16 @@
   top: 0;
   bottom: 0;
   left: var(--inicio);
-  width: max(var(--largura), 2px);
+  width: max(var(--largura), 3px);
   background: var(--cor-barra);
-  border-radius: 2px;
+  border-radius: 3px;
 }
 
 .fita-valor {
   font-weight: 500;
+  color: var(--grafite);
 }
 
-/* Provisionado + margem: valor de referência para a aprovação, secundário ao provisionado */
 .fita-margem {
   color: var(--tinta-suave);
 }
@@ -156,8 +156,8 @@
 }
 
 .fita-memoria {
-  padding: var(--e-2) var(--e-5) var(--e-4) var(--e-5);
-  background: #f7f6f0;
+  padding: var(--e-3) var(--e-5) var(--e-4);
+  background: var(--superficie);
   border-top: 1px dashed var(--linha);
 }
 
@@ -196,20 +196,19 @@
 }
 
 .fita-total span {
-  font-family: var(--fonte-estreita);
-  font-size: var(--t-xl);
-  color: var(--negro);
+  font-size: var(--t-lg);
+  font-weight: 600;
+  color: var(--grafite);
 }
 
 .fita-total strong {
   font-family: var(--fonte-estreita);
   font-size: var(--t-3xl);
   font-weight: 600;
-  color: var(--solimoes-escuro);
+  color: var(--azul);
   line-height: 1;
 }
 
-/* Momento único de movimento: depois de calcular, as parcelas entram em sequência */
 @keyframes fita-entrar {
   from {
     transform: scaleX(0);
@@ -226,14 +225,14 @@
 }
 
 .fita-colunas {
-  padding: var(--e-2) var(--e-5);
+  padding: 10px var(--e-5);
   border-bottom: 1px solid var(--linha-fraca);
-  font-family: var(--fonte-estreita);
-  font-size: var(--t-sm);
+  background: var(--superficie);
+  font-size: var(--t-xs);
+  font-weight: 600;
   color: var(--tinta-suave);
 }
 
-/* Despesa fechada: quatro colunas de valores; a trilha sai para caber */
 .fita-com-realizado .fita-linha summary,
 .fita-com-realizado .fita-colunas,
 .fita-com-realizado .fita-grupo-topo {
@@ -254,16 +253,17 @@
 }
 
 .fita-total-margem span {
+  font-size: var(--t-md);
+  font-weight: 500;
   color: var(--tinta-suave);
 }
 
 .fita-total-margem strong {
-  font-size: var(--t-2xl);
+  font-size: 1.5rem;
   font-weight: 500;
   color: var(--tinta);
 }
 
-/* Item ainda sem fatura: texto, não um valor zerado */
 .fita-pendente {
   color: var(--tinta-suave);
   font-size: var(--t-sm);
@@ -275,19 +275,19 @@
 }
 
 .fita-total-realizado strong {
-  font-size: var(--t-2xl);
+  font-size: 1.5rem;
+  color: var(--cobalto);
   margin-left: auto;
 }
 
 .fita-total-realizado em {
   font-style: normal;
   font-family: var(--fonte-estreita);
-  font-size: var(--t-xl);
+  font-size: 1.25rem;
   min-width: 96px;
   text-align: right;
 }
 
-/* Diferença: sinal e cor (acima da provisão em urucum, abaixo em folha); o sinal basta sem a cor */
 .fita-dif-mais {
   color: var(--urucum);
 }
@@ -310,7 +310,6 @@
   .fita-col-vazia {
     grid-column: 1;
   }
-  /* Com despesa fechada: o nome ocupa a linha e os quatro valores vêm embaixo */
   .fita-com-realizado .fita-linha summary,
   .fita-com-realizado .fita-colunas,
   .fita-com-realizado .fita-grupo-topo {
