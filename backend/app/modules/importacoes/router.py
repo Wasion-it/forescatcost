@@ -212,6 +212,24 @@ def exportar(importacao_id: UUID, db: DB, usuario: Ler):
     )
 
 
+@router.get("/{importacao_id}/impostos/excel")
+def exportar_impostos(importacao_id: UUID, db: DB, usuario: Ler):
+    """Planilha somente com os impostos do processo (base, alíquota, provisionado + margem)."""
+    imp = service.obter(db, importacao_id)
+    vigente = calculo_service.calculo_vigente(db, imp.id)
+    if vigente is None:
+        raise ErroNegocio("Calcule o processo antes de exportar")
+    conteudo = excel.gerar_excel_impostos(
+        imp, vigente, service.despesas_fechadas(db, imp), usuario.nome
+    )
+    nome = f"impostos-{imp.numero_processo}-v{vigente.numero_versao}.xlsx"
+    return Response(
+        content=conteudo,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{nome}"'},
+    )
+
+
 @router.post("/{importacao_id}/calculos/previa", response_model=PreviaSaida)
 def previa(importacao_id: UUID, db: DB, _: Calcular):
     return calculo_service.previa(db, service.obter(db, importacao_id))

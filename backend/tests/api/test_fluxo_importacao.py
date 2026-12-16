@@ -430,3 +430,80 @@ def test_dashboard(client, financeiro):
     corpo = r.json()
     assert {"kpis", "serie", "importacoes_por_mes", "por_tipo", "composicao"} <= corpo.keys()
     assert len(corpo["serie"]) == 12
+
+
+def test_excel_impostos_da_importacao(client, pcm, financeiro, payload):
+    imp = _criar(client, pcm, {**payload, "numero_ip": f"IP-26-{next(_seq):04d}"})
+    # Sem cálculo vigente não há impostos a exportar
+    sem_calc = client.get(f"/api/v1/importacoes/{imp['id']}/impostos/excel", headers=financeiro)
+    assert sem_calc.status_code == 422
+
+    client.post(f"/api/v1/importacoes/{imp['id']}/calculos", json={}, headers=pcm)
+    det = client.get(f"/api/v1/importacoes/{imp['id']}", headers=pcm).json()
+    client.post(
+        f"/api/v1/importacoes/{imp['id']}/despesas/PIS/fechar",
+        json={"versao": det["versao"], "numero_fatura": "DARF-PIS-01", "valor": "1260.00"},
+        headers=pcm,
+    )
+
+    r = client.get(f"/api/v1/importacoes/{imp['id']}/impostos/excel", headers=financeiro)
+    assert r.status_code == 200
+    assert f"impostos-{imp['numero_processo']}-v1.xlsx" in r.headers["content-disposition"]
+
+    wb = load_workbook(io.BytesIO(r.content))
+    assert wb.sheetnames == ["Impostos"]
+    ws = wb.active
+
+    # Encontra a linha de cabeçalho da tabela de impostos
+    linha_cab = next(lin for lin in range(1, ws.max_row + 1) if ws.cell(lin, 1).value == "Imposto")
+    cabecalho = [c.value for c in ws[linha_cab]]
+    assert cabecalho[:7] == [
+        "Imposto",
+        "Base de cálculo",
+        "Alíquota",
+        "Competência",
+        "Provisionado",
+        "Provisionado + 20%",
+        "Situação",
+    ]
+
+    ultima = ws.max_row
+    assert ws.cell(ultima, 1).value == "Total dos impostos"
+
+    linhas = {
+        ws.cell(lin, 1).value: [ws.cell(lin, col).value for col in range(1, 11)]
+        for lin in range(linha_cab + 1, ultima)
+    }
+    # Somente o grupo IMPOSTO entra (sem TCIF, frete, armazenagem ou despachante)
+    assert set(linhas.keys()) == {
+        "Imposto de Importação (suspenso)",
+        "IPI (suspenso)",
+        "PIS importação",
+        "COFINS importação",
+        "Taxa Siscomex",
+        "ICMS",
+    }
+    ii_row = linhas["Imposto de Importação (suspenso)"]
+    pis_row = linhas["PIS importação"]
+    assert Decimal(str(ii_row[1])).quantize(Decimal("0.01")) == Decimal("60000.00")
+    assert ii_row[2] == "Suspenso"
+    assert Decimal(str(pis_row[1])).quantize(Decimal("0.01")) == Decimal("60000.00")
+    assert Decimal(str(pis_row[2])).quantize(Decimal("0.0001")) == Decimal("0.0210")
+    assert pis_row[6] == "Fechada"
+    assert pis_row[7] == "DARF-PIS-01"
+    assert Decimal(str(pis_row[8])).quantize(Decimal("0.01")) == Decimal("1260.00")
+    assert linhas["Taxa Siscomex"][1] is None
+    assert linhas["Taxa Siscomex"][2] == "Valor informado"
+    assert Decimal(str(linhas["ICMS"][1])).quantize(Decimal("0.01")) == Decimal("84005.29")
+    assert Decimal(str(linhas["ICMS"][2])).quantize(Decimal("0.01")) == Decimal("0.20")
+
+    soma_impostos = sum(
+        (
+            Decimal(i["valor"])
+            for i in det["calculo_vigente"]["itens"]
+            if i["compoe_provisao"] and i["natureza"] == "IMPOSTO"
+        ),
+        Decimal(0),
+    )
+    assert Decimal(str(ws.cell(ultima, 5).value)).quantize(Decimal("0.01")) == soma_impostos
+    assert Decimal(str(ws.cell(ultima, 9).value)).quantize(Decimal("0.01")) == Decimal("1260.00")
