@@ -26,26 +26,26 @@
     {
       "label": "Frontend: instalar dependências",
       "type": "shell",
-      "command": "npm install",
+      "command": "npm.cmd install",
       "options": { "cwd": "${workspaceFolder}/frontend" },
       "problemMatcher": [],
       "presentation": { "reveal": "silent", "panel": "shared" }
     },
     {
       "label": "Frontend: Vite (dev)",
-      "detail": "http://localhost:5173 com proxy /api para :8010",
+      "detail": "http://127.0.0.1:3000 com proxy /api para :8010",
       "type": "shell",
-      "command": "npm run dev",
+      "command": "npm.cmd run dev",
       "options": { "cwd": "${workspaceFolder}/frontend" },
       "dependsOn": "Frontend: instalar dependências",
       "isBackground": true,
       "problemMatcher": {
         "owner": "vite",
-        "pattern": { "regexp": "^__nunca__$" },
+        "pattern": { "regexp": "^__nunca__(.*)$", "file": 1 },
         "background": {
-          "activesBegin": ".",
+          "activeOnStart": true,
           "beginsPattern": "VITE",
-          "endsPattern": "Local:\\s+http"
+          "endsPattern": "Local.*http"
         }
       },
       "presentation": { "reveal": "always", "panel": "dedicated" }

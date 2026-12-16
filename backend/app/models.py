@@ -277,6 +277,8 @@ class Importacao(Base):
     fechado_em: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     fechado_por: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("usuario.id"))
     observacoes: Mapped[str | None] = mapped_column(Text)
+    # Processo usado como base de uma provisão sem invoice (dados copiados dele na criação)
+    origem_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("importacao.id"))
     versao: Mapped[int] = mapped_column(Integer, default=1)
     criado_por: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("usuario.id"))
     criado_em: Mapped[datetime] = _criado_em()
@@ -291,6 +293,7 @@ class Importacao(Base):
     despachante: Mapped[Despachante | None] = relationship(lazy="joined")
     terminal: Mapped[Terminal | None] = relationship(lazy="joined")
     fechador: Mapped[Usuario | None] = relationship(foreign_keys=[fechado_por], lazy="joined")
+    origem: Mapped[Importacao | None] = relationship(remote_side=[id], foreign_keys=[origem_id])
 
     __mapper_args__ = {"version_id_col": versao, "eager_defaults": True}
 

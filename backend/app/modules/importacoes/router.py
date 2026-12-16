@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.deps import Permissoes, exigir
 from app.core.erros import ErroNegocio
-from app.models import Calculo, Usuario
+from app.models import Calculo, TipoImportacao, Usuario
 from app.modules.calculo import service as calculo_service
 from app.modules.importacoes import excel, service
 from app.modules.importacoes.schemas import (
@@ -19,7 +19,7 @@ from app.modules.importacoes.schemas import (
     FechamentoItem,
     ImportacaoAtualizacao,
     ImportacaoDetalhe,
-    ImportacaoEntrada,
+    ImportacaoNova,
     Pagina,
     PreviaSaida,
     RegistroCalculo,
@@ -74,14 +74,87 @@ def listar(
             "calculo_desatualizado": imp.calculo_desatualizado,
             "total_provisionado": total_prov,
             "atualizado_em": imp.atualizado_em,
+            "origem_id": imp.origem_id,
         }
         for imp, total_prov in linhas
     ]
     return {"itens": itens, "total": total or 0, "pagina": pagina, "tamanho": tamanho}
 
 
+LIMITE_EXPORTACAO = 500
+ROTULO_STATUS = {
+    "RASCUNHO": "Rascunho",
+    "CALCULADO": "Calculado",
+    "FECHADO": "Fechado",
+    "CANCELADO": "Cancelado",
+    "DESATUALIZADO": "Precisa recalcular",
+}
+
+
+# Antes de "/{importacao_id}": senão "excel" seria lido como id do processo
+@router.get("/excel")
+def exportar_lista(
+    db: DB,
+    usuario: Ler,
+    q: str | None = None,
+    tipo: str | None = None,
+    status_: Annotated[
+        Literal["RASCUNHO", "CALCULADO", "FECHADO", "CANCELADO", "DESATUALIZADO"] | None,
+        Query(alias="status"),
+    ] = None,
+    de: date | None = None,
+    ate: date | None = None,
+):
+    """Planilha com os processos filtrados: aba Resumo e uma aba por processo, item a item."""
+    consulta = service.consulta_lista(q, tipo, status_, de, ate)
+    total = db.scalar(select(func.count()).select_from(consulta.order_by(None).subquery())) or 0
+    if total == 0:
+        raise ErroNegocio("Nenhum processo encontrado com esses filtros")
+    if total > LIMITE_EXPORTACAO:
+        raise ErroNegocio(
+            f"Os filtros trazem {total} processos. Refine a busca para exportar até "
+            f"{LIMITE_EXPORTACAO} de uma vez."
+        )
+    importacoes = [imp for imp, _ in db.execute(consulta).all()]
+    vigentes = {
+        c.importacao_id: c
+        for c in db.scalars(
+            select(Calculo).where(
+                Calculo.importacao_id.in_([i.id for i in importacoes]), Calculo.vigente.is_(True)
+            )
+        )
+    }
+    processos = [
+        excel.Processo(imp, vigentes.get(imp.id), service.despesas_fechadas(db, imp))
+        for imp in importacoes
+    ]
+
+    partes = []
+    if q:
+        partes.append(f'busca "{q.strip()}"')
+    if tipo:
+        nome_tipo = db.scalar(select(TipoImportacao.nome).where(TipoImportacao.codigo == tipo))
+        partes.append(f"tipo {nome_tipo or tipo}")
+    if status_:
+        partes.append(f"situação {ROTULO_STATUS[status_]}")
+    if de or ate:
+        partes.append(
+            f"data {de.strftime('%d/%m/%Y') if de else 'início'} a "
+            f"{ate.strftime('%d/%m/%Y') if ate else 'hoje em diante'}"
+        )
+    filtros = "; ".join(partes) or "nenhum (todos os processos)"
+
+    conteudo = excel.gerar_excel_lista(processos, filtros, usuario.nome)
+    nome = f"provisao-importacoes-{date.today():%Y%m%d}.xlsx"
+    return Response(
+        content=conteudo,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{nome}"'},
+    )
+
+
 @router.post("", response_model=ImportacaoDetalhe, status_code=status.HTTP_201_CREATED)
-def criar(dados: ImportacaoEntrada, db: DB, usuario: Editar):
+def criar(dados: ImportacaoNova, db: DB, usuario: Editar):
     imp = service.criar(db, dados, usuario)
     db.commit()
     return _detalhe(db, imp)

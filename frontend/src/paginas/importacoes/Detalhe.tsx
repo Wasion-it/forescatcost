@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { PERM, useAuth } from "../../auth/Autenticacao";
 import { AvisoErro, Cabecalho, Carregando, Dialogo, Notificacao, Status } from "../../componentes/comuns";
 import { api, baixar, ErroApi } from "../../lib/api";
-import { MARGEM_PROVISAO_PCT } from "../../lib/margem";
+import { comMargem, MARGEM_PROVISAO_PCT, somaComMargem } from "../../lib/margem";
 import { diferencaProvisao, validarFechamentoItem, type ResultadoFechamento } from "../../lib/fechamento";
 import { brl, data, dataHora, decimal2, mesLongo, paraDecimal } from "../../lib/formato";
 import type { Calculo, CalculoItem, DespesaFechada, Importacao, Previa, RegistroAuditoria } from "../../lib/tipos";
@@ -96,10 +96,26 @@ export function DetalheImportacao() {
             {i.numero_ip ? `IP ${i.numero_ip}` : "IP ainda não gerada"}
             {", "}
             {i.tipo_importacao.nome}, {i.modal === "MARITIMO" ? "marítimo" : "aéreo"}
+            {i.origem && (
+              <>
+                {". "}
+                {i.numero_invoice ? "Criado a partir de" : "Provisão sem invoice baseada em"}{" "}
+                <Link to={`/importacoes/${i.origem.id}`}>{i.origem.numero_processo}</Link>
+              </>
+            )}
           </>
         }
         acoes={
           <>
+            {pode(PERM.importacaoEditar) && (
+              <Link
+                to={`/importacoes/nova?base=${i.id}`}
+                className="botao"
+                title="Cria uma provisão sem invoice com os dados e o câmbio deste processo"
+              >
+                Usar como base
+              </Link>
+            )}
             {!congelado && pode(PERM.importacaoEditar) && (
               <>
                 <button className="botao botao-perigo" onClick={() => setCancelando(true)}>
@@ -211,6 +227,12 @@ export function DetalheImportacao() {
               <h2 id="t-dados">Dados do processo</h2>
             </div>
             <dl className="manifesto">
+              {i.origem && (
+                <Dado
+                  rotulo="Provisão baseada em"
+                  valor={<Link to={`/importacoes/${i.origem.id}`}>{i.origem.numero_processo}</Link>}
+                />
+              )}
               <Dado rotulo="Número da invoice" valor={i.numero_invoice ?? "–"} />
               <Dado rotulo="Data da IP" valor={data(i.data_ip)} />
               <Dado rotulo="Data prevista" valor={data(i.data_prevista)} />
@@ -286,7 +308,7 @@ function formatarDiferenca(d: number): string {
   return `${d > 0 ? "+" : ""}${brl(d)}`;
 }
 
-function Dado({ rotulo, valor }: { rotulo: string; valor: string }) {
+function Dado({ rotulo, valor }: { rotulo: string; valor: ReactNode }) {
   return (
     <div>
       <dt>{rotulo}</dt>
@@ -443,6 +465,7 @@ function PainelFechamento({
   // Processos fechados antes do fechamento por item têm só o total e um número de fatura
   const legado = fechado && i.despesas_fechadas.length === 0;
   const realizado = i.despesas_fechadas.reduce((s, d) => s + Number(d.valor), 0);
+  const totalComMargem = somaComMargem(itens.map((it) => it.valor));
 
   return (
     <section className="painel" aria-labelledby="t-fechamento" id="painel-fechamento" tabIndex={-1}>
@@ -468,13 +491,15 @@ function PainelFechamento({
                   <span className="suave">
                     {d
                       ? `Fatura ${d.numero_fatura}, ${dataHora(d.fechado_em)}${d.fechado_por_nome ? `, ${d.fechado_por_nome}` : ""}`
-                      : `Provisionado ${brl(it.valor)}`}
+                      : `Provisionado ${brl(it.valor)}, com margem ${brl(comMargem(it.valor))}`}
                   </span>
                 </span>
                 {d ? (
                   <span className="despesa-valor">
                     <span className="num">{brl(d.valor)}</span>
-                    <span className="suave num">{formatarDiferenca(diferencaProvisao(it.valor, d.valor))}</span>
+                    <span className="suave num" title={`Fatura menos provisionado + ${MARGEM_PROVISAO_PCT}%`}>
+                      {formatarDiferenca(diferencaProvisao(comMargem(it.valor), d.valor))}
+                    </span>
                   </span>
                 ) : podeFechar ? (
                   <button
@@ -499,10 +524,13 @@ function PainelFechamento({
           {legado && <Dado rotulo="Número da fatura" valor={i.numero_fatura ?? "–"} />}
           <Dado rotulo="Total realizado" valor={brl(i.valor_fatura)} />
           {i.calculo_vigente && i.valor_fatura && (
-            <Dado
-              rotulo="Diferença para a provisão"
-              valor={formatarDiferenca(diferencaProvisao(i.calculo_vigente.total_provisionado, i.valor_fatura))}
-            />
+            <>
+              <Dado rotulo={`Provisionado + ${MARGEM_PROVISAO_PCT}%`} valor={brl(totalComMargem)} />
+              <Dado
+                rotulo={`Diferença para o provisionado + ${MARGEM_PROVISAO_PCT}%`}
+                valor={formatarDiferenca(diferencaProvisao(totalComMargem, i.valor_fatura))}
+              />
+            </>
           )}
           <Dado rotulo="Fechada em" valor={dataHora(i.fechado_em)} />
           <Dado rotulo="Fechada por" valor={i.fechado_por_nome ?? "–"} />
@@ -561,6 +589,9 @@ function DialogoFechamentoItem({
   } catch {
     valorDigitado = null;
   }
+  // A referência da fatura é o provisionado com a margem (o valor aprovado)
+  const limite = comMargem(item.valor);
+  const diferenca = valorDigitado !== null ? diferencaProvisao(limite, valorDigitado) : null;
   const errosServidor = fechar.error instanceof ErroApi ? fechar.error.campos : {};
   const erroNumero = erros.numero ?? errosServidor.numero_fatura;
   const erroValor = erros.valor ?? errosServidor.valor;
@@ -644,8 +675,9 @@ function DialogoFechamentoItem({
         </div>
         <div className="comparacao comparacao-tres" aria-live="polite">
           <div>
-            <span className="suave">Provisionado</span>
-            <strong className="num">{brl(item.valor)}</strong>
+            <span className="suave">Provisionado + {MARGEM_PROVISAO_PCT}%</span>
+            <strong className="num">{brl(limite)}</strong>
+            <span className="suave">Provisionado {brl(item.valor)}</span>
           </div>
           <div>
             <span className="suave">Fatura</span>
@@ -653,11 +685,14 @@ function DialogoFechamentoItem({
           </div>
           <div>
             <span className="suave">Diferença</span>
-            <strong className="num">
-              {valorDigitado !== null ? formatarDiferenca(diferencaProvisao(item.valor, valorDigitado)) : "–"}
-            </strong>
+            <strong className="num">{diferenca !== null ? formatarDiferenca(diferenca) : "–"}</strong>
           </div>
         </div>
+        {diferenca !== null && diferenca > 0 && (
+          <p className="aviso aviso-atencao">
+            A fatura passou {brl(diferenca)} do provisionado + {MARGEM_PROVISAO_PCT}%.
+          </p>
+        )}
         <AvisoErro erro={erroGeral} />
       </form>
     </Dialogo>
@@ -671,6 +706,7 @@ const ROTULOS_CAMPOS: Record<string, string> = {
   data_prevista: "data prevista", motivo_cancelamento: "motivo do cancelamento",
   valor_taxa_liberacao: "taxa de liberação", valor_siscomex: "taxa Siscomex", valor_fatura: "valor da fatura",
   numero_fatura: "número da fatura", fechado_em: "data do fechamento", fechado_por: "responsável pelo fechamento",
+  origem_id: "processo base",
   // Nomes de colunas anteriores, para o histórico de auditoria de processos antigos
   numero_declaracao: "número da IP", data_declaracao: "data da IP", tipo_declaracao: "tipo de declaração",
   transportadora_secundaria_id: "transportadora secundária",

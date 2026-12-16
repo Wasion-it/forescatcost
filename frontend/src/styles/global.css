@@ -1309,6 +1309,34 @@ form > .cabecalho + .aviso + .painel {
   box-shadow: inset 0 -2px 0 var(--solimoes);
 }
 
+/* Cada mês tem duas colunas (provisionado e realizado); um fio separa um mês do outro */
+.tabela-provisao th.mes-par {
+  text-align: center;
+  border-left: 1px solid var(--linha);
+}
+
+.tabela-provisao td {
+  white-space: nowrap;
+}
+
+.tabela-provisao .mes-inicio {
+  border-left: 1px solid var(--linha);
+}
+
+.tabela-provisao .sub-cabecalho th {
+  font-size: var(--t-xs);
+  color: var(--tinta-suave);
+  padding-top: 0;
+}
+
+.tabela-provisao .col-realizado {
+  color: var(--agua);
+}
+
+.tabela-provisao .col-realizado.suave {
+  color: var(--tinta-fraca);
+}
+
 /* ------------------------------------------------------------- Regras */
 
 .ajuda-linha {

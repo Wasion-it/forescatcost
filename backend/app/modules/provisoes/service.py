@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import xlsxwriter
@@ -14,10 +14,27 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.erros import ErroNegocio
-from app.models import Calculo, CalculoItem, ComponenteCusto, Importacao, TipoImportacao
+from app.models import (
+    Calculo,
+    CalculoItem,
+    ComponenteCusto,
+    Importacao,
+    ImportacaoDespesa,
+    TipoImportacao,
+)
+from app.modules.importacoes.excel import (
+    DIFERENCA,
+    FUSO,
+    GRUPOS,
+    MARGEM_PROVISAO_PCT,
+    MOEDA,
+    com_margem,
+)
 
 MAX_MESES = 24
 ZERO = Decimal(0)
+ORDEM_GRUPO = {natureza: indice for indice, (natureza, _) in enumerate(GRUPOS)}
+ROTULO_GRUPO = dict(GRUPOS)
 
 
 @dataclass
@@ -31,9 +48,16 @@ class Linha:
     importacao_id: str
     numero: int
     numero_ip: str | None
+    numero_invoice: str | None
+    origem_id: str | None
     data_referencia: date | None
+    modal: str
     tipo_codigo: str
     tipo_nome: str
+    suspenso: bool = False
+    # Valor e fatura do item, quando já fechado (fica na competência em que foi provisionado)
+    realizado: Decimal | None = None
+    numero_fatura: str | None = None
 
 
 def meses(de: date, ate: date) -> list[date]:
@@ -63,11 +87,18 @@ def buscar_linhas(db: Session, de: date, ate: date, tipo: str | None = None) -> 
             Importacao.id,
             Importacao.numero,
             Importacao.numero_ip,
+            Importacao.numero_invoice,
+            Importacao.origem_id,
             data_ref,
+            Importacao.modal,
             TipoImportacao.codigo,
             TipoImportacao.nome,
+            CalculoItem.memoria,
+            ImportacaoDespesa.valor,
+            ImportacaoDespesa.numero_fatura,
         )
         .join(Calculo, Calculo.id == CalculoItem.calculo_id)
+        .outerjoin(ImportacaoDespesa, ImportacaoDespesa.calculo_item_id == CalculoItem.id)
         .join(ComponenteCusto, ComponenteCusto.id == CalculoItem.componente_id)
         .join(Importacao, Importacao.id == Calculo.importacao_id)
         .join(TipoImportacao, TipoImportacao.id == Importacao.tipo_importacao_id)
@@ -83,29 +114,66 @@ def buscar_linhas(db: Session, de: date, ate: date, tipo: str | None = None) -> 
     if tipo:
         consulta = consulta.where(TipoImportacao.codigo == tipo)
     return [
-        Linha(*[str(c) if i == 6 else c for i, c in enumerate(row)]) for row in db.execute(consulta)
+        Linha(
+            competencia=row[0],
+            codigo=row[1],
+            nome=row[2],
+            natureza=row[3],
+            ordem=row[4],
+            valor=row[5],
+            importacao_id=str(row[6]),
+            numero=row[7],
+            numero_ip=row[8],
+            numero_invoice=row[9],
+            origem_id=str(row[10]) if row[10] else None,
+            data_referencia=row[11],
+            modal=row[12],
+            tipo_codigo=row[13],
+            tipo_nome=row[14],
+            suspenso=bool((row[15] or {}).get("suspenso")),
+            realizado=row[16],
+            numero_fatura=row[17],
+        )
+        for row in db.execute(consulta)
     ]
 
 
 def _montar(competencias: list[date], grupos: dict[str, dict], linhas: list[Linha], chave, extra):
+    """Soma provisionado e realizado (faturas dos itens fechados) por grupo e competência."""
     for ln in linhas:
         k = chave(ln)
         if k not in grupos:
-            grupos[k] = {**extra(ln), "valores": defaultdict(lambda: ZERO), "total": ZERO}
-        grupos[k]["valores"][ln.competencia.isoformat()] += ln.valor
+            grupos[k] = {
+                **extra(ln),
+                "valores": defaultdict(lambda: ZERO),
+                "realizados": defaultdict(lambda: ZERO),
+                "total": ZERO,
+                "total_realizado": ZERO,
+            }
+        mes = ln.competencia.isoformat()
+        grupos[k]["valores"][mes] += ln.valor
         grupos[k]["total"] += ln.valor
+        if ln.realizado is not None:
+            grupos[k]["realizados"][mes] += ln.realizado
+            grupos[k]["total_realizado"] += ln.realizado
     totais = {m.isoformat(): ZERO for m in competencias}
+    totais_realizados = {m.isoformat(): ZERO for m in competencias}
     for ln in linhas:
         totais[ln.competencia.isoformat()] += ln.valor
+        if ln.realizado is not None:
+            totais_realizados[ln.competencia.isoformat()] += ln.realizado
     saida = []
     for g in grupos.values():
-        g["valores"] = {m.isoformat(): g["valores"].get(m.isoformat(), ZERO) for m in competencias}
+        for campo in ("valores", "realizados"):
+            g[campo] = {m.isoformat(): g[campo].get(m.isoformat(), ZERO) for m in competencias}
         saida.append(g)
     return {
         "competencias": [m.isoformat() for m in competencias],
         "linhas": saida,
         "totais": totais,
         "total": sum(totais.values(), ZERO),
+        "totais_realizados": totais_realizados,
+        "total_realizado": sum(totais_realizados.values(), ZERO),
     }
 
 
@@ -157,87 +225,162 @@ def por_tipo(db: Session, de: date, ate: date, tipo: str | None) -> dict:
 
 
 VISOES = {
-    "mensal": (mensal, "Provisão mensal por componente", "Componente"),
-    "por-processo": (por_processo, "Provisão por processo (IP)", "Processo"),
-    "por-tipo": (por_tipo, "Provisão por tipo de importação", "Tipo de importação"),
+    "mensal": mensal,
+    "por-processo": por_processo,
+    "por-tipo": por_tipo,
 }
 
 
-def _rotulo_mes(iso: str) -> str:
-    d = date.fromisoformat(iso)
-    return f"{d.month:02d}/{d.year}"
+def linhas_para_excel(db: Session, de: date, ate: date, tipo: str | None = None) -> list[Linha]:
+    """Todos os itens provisionados no período filtrado, agrupados por processo e grupo."""
+    meses(de, ate)
+    return sorted(
+        buscar_linhas(db, de, ate, tipo),
+        key=lambda ln: (
+            ln.data_referencia or date.min,
+            ln.numero,
+            ORDEM_GRUPO.get(ln.natureza, len(GRUPOS)),
+            ln.ordem,
+            ln.codigo,
+        ),
+    )
 
 
-def gerar_excel(visao: str, dados: dict, filtros: str, emitido_por: str) -> bytes:
-    _, titulo, rotulo_coluna = VISOES[visao]
+def gerar_excel(linhas: list[Linha], filtros: str, emitido_por: str) -> bytes:
+    """Planilha única com todas as provisões de cada processo (impostos, taxas e despesas)."""
     buffer = io.BytesIO()
     wb = xlsxwriter.Workbook(buffer, {"in_memory": True})
-    ws = wb.add_worksheet("Provisão")
+    ws = wb.add_worksheet("Provisões")
+
+    cor_cab = "#1F3A40"
+    cor_real = "#F2F4EE"
+    cab = {"bold": True, "bg_color": cor_cab, "font_color": "#FFFFFF", "border": 1}
+    total = {"bold": True, "top": 2, "border": 1}
 
     f_titulo = wb.add_format({"bold": True, "font_size": 14})
     f_info = wb.add_format({"font_color": "#555555"})
-    f_cab = wb.add_format(
-        {"bold": True, "bg_color": "#1F3A40", "font_color": "#FFFFFF", "border": 1}
-    )
-    f_cab_num = wb.add_format(
-        {
-            "bold": True,
-            "bg_color": "#1F3A40",
-            "font_color": "#FFFFFF",
-            "border": 1,
-            "align": "right",
-        }
-    )
-    f_moeda = wb.add_format({"num_format": "R$ #,##0.00", "border": 1})
+    f_cab = wb.add_format(cab)
+    f_cab_num = wb.add_format({**cab, "align": "right"})
     f_texto = wb.add_format({"border": 1})
-    f_total = wb.add_format({"bold": True, "num_format": "R$ #,##0.00", "top": 2, "border": 1})
-    f_total_txt = wb.add_format({"bold": True, "top": 2, "border": 1})
+    f_texto_real = wb.add_format({"border": 1, "bg_color": cor_real})
+    f_moeda = wb.add_format({"num_format": MOEDA, "border": 1})
+    f_moeda_real = wb.add_format({"num_format": MOEDA, "border": 1, "bg_color": cor_real})
+    f_dif = wb.add_format({"num_format": DIFERENCA, "border": 1})
+    f_total_txt = wb.add_format(total)
+    f_total = wb.add_format({**total, "num_format": MOEDA})
+    f_total_real = wb.add_format({**total, "num_format": MOEDA, "bg_color": cor_real})
+    f_total_dif = wb.add_format({**total, "num_format": DIFERENCA})
 
-    ws.write(0, 0, titulo, f_titulo)
+    qtd_processos = len({ln.importacao_id for ln in linhas})
+    emitido = f"{datetime.now(UTC).astimezone(FUSO):%d/%m/%Y %H:%M} por {emitido_por}"
+
+    ws.write(0, 0, "Provisões por processo", f_titulo)
     ws.write(1, 0, f"Filtros: {filtros}", f_info)
-    ws.write(2, 0, f"Emitido em {datetime.now():%d/%m/%Y %H:%M} por {emitido_por}", f_info)
-
-    extras: list[tuple[str, str]] = []
-    if visao == "por-processo":
-        extras = [
-            ("numero_ip", "IP"),
-            ("data_referencia", "Data"),
-            ("tipo_nome", "Tipo"),
-        ]
+    ws.write(
+        2,
+        0,
+        f"{qtd_processos} processo(s), {len(linhas)} item(ns). "
+        f"Margem de {MARGEM_PROVISAO_PCT}% em cada item. Emitido em {emitido}.",
+        f_info,
+    )
 
     linha = 4
-    cabecalho = [rotulo_coluna, *[e[1] for e in extras]]
-    for col, texto in enumerate(cabecalho):
-        ws.write(linha, col, texto, f_cab)
-    base_col = len(cabecalho)
-    for i, comp in enumerate(dados["competencias"]):
-        ws.write(linha, base_col + i, _rotulo_mes(comp), f_cab_num)
-    col_total = base_col + len(dados["competencias"])
-    ws.write(linha, col_total, "Total", f_cab_num)
+    cabecalho = [
+        ("Processo", f_cab),
+        ("IP", f_cab),
+        ("Invoice", f_cab),
+        ("Data", f_cab),
+        ("Tipo", f_cab),
+        ("Modal", f_cab),
+        ("Grupo", f_cab),
+        ("Componente", f_cab),
+        ("Competência", f_cab),
+        ("Provisionado", f_cab_num),
+        (f"Provisionado + {MARGEM_PROVISAO_PCT}%", f_cab_num),
+        ("Situação", f_cab),
+        ("Nº da fatura", f_cab),
+        ("Realizado", f_cab_num),
+        (f"Diferença (realizado − provisionado + {MARGEM_PROVISAO_PCT}%)", f_cab_num),
+    ]
+    for col, (texto, fmt) in enumerate(cabecalho):
+        ws.write(linha, col, texto, fmt)
+    linha_cabecalho = linha
 
-    for item in dados["linhas"]:
+    total_prov = ZERO
+    total_margem = ZERO
+    total_realizado = ZERO
+    total_dif = ZERO
+    pendentes = 0
+    fechados = 0
+
+    for ln in linhas:
         linha += 1
-        ws.write(linha, 0, item["rotulo"], f_texto)
-        for j, (campo, _) in enumerate(extras, start=1):
-            valor = item.get(campo) or ""
-            if campo == "data_referencia" and valor:
-                valor = date.fromisoformat(valor).strftime("%d/%m/%Y")
-            ws.write(linha, j, valor, f_texto)
-        for i, comp in enumerate(dados["competencias"]):
-            ws.write_number(linha, base_col + i, float(item["valores"][comp]), f_moeda)
-        ws.write_number(linha, col_total, float(item["total"]), f_moeda)
+        invoice = ln.numero_invoice or ("Provisão sem invoice" if ln.origem_id else "")
+        componente = f"{ln.nome} (suspenso)" if ln.suspenso else ln.nome
+        margem = com_margem(ln.valor)
+        textos = [
+            f"IMP-{ln.numero:05d}",
+            ln.numero_ip or "",
+            invoice,
+            ln.data_referencia.strftime("%d/%m/%Y") if ln.data_referencia else "",
+            ln.tipo_nome,
+            "Marítimo" if ln.modal == "MARITIMO" else "Aéreo",
+            ROTULO_GRUPO.get(ln.natureza, ln.natureza),
+            componente,
+            f"{ln.competencia:%m/%Y}",
+        ]
+        for col, valor in enumerate(textos):
+            ws.write(linha, col, valor, f_texto)
+        ws.write_number(linha, 9, float(ln.valor), f_moeda)
+        ws.write_number(linha, 10, float(margem), f_moeda)
+        if ln.realizado is not None:
+            dif = ln.realizado - margem
+            ws.write(linha, 11, "Fechada", f_texto)
+            ws.write(linha, 12, ln.numero_fatura or "", f_texto)
+            ws.write_number(linha, 13, float(ln.realizado), f_moeda_real)
+            ws.write_number(linha, 14, float(dif), f_dif)
+            total_realizado += ln.realizado
+            total_dif += dif
+            fechados += 1
+        else:
+            ws.write(linha, 11, "Pendente", f_texto)
+            ws.write(linha, 12, "", f_texto)
+            ws.write(linha, 13, "", f_texto_real)
+            ws.write(linha, 14, "", f_texto)
+            pendentes += 1
+        total_prov += ln.valor
+        total_margem += margem
 
+    linha_ultimo_item = linha
     linha += 1
     ws.write(linha, 0, "Total", f_total_txt)
-    for j in range(1, base_col):
-        ws.write(linha, j, "", f_total_txt)
-    for i, comp in enumerate(dados["competencias"]):
-        ws.write_number(linha, base_col + i, float(dados["totais"][comp]), f_total)
-    ws.write_number(linha, col_total, float(dados["total"]), f_total)
+    for col in range(1, 9):
+        ws.write(linha, col, "", f_total_txt)
+    ws.write_number(linha, 9, float(total_prov), f_total)
+    ws.write_number(linha, 10, float(total_margem), f_total)
+    ws.write(linha, 11, f"{pendentes} pendente(s)" if (fechados and pendentes) else "", f_total_txt)
+    ws.write(linha, 12, "", f_total_txt)
+    ws.write_number(linha, 13, float(total_realizado), f_total_real)
+    if fechados:
+        ws.write_number(linha, 14, float(total_dif), f_total_dif)
+    else:
+        ws.write(linha, 14, "", f_total_txt)
 
-    ws.set_column(0, 0, 34)
-    ws.set_column(1, base_col - 1, 16)
-    ws.set_column(base_col, col_total, 16)
-    ws.freeze_panes(5, 1)
+    if linhas:
+        ws.autofilter(linha_cabecalho, 0, linha_ultimo_item, len(cabecalho) - 1)
+    ws.set_column(0, 0, 14)
+    ws.set_column(1, 2, 18)
+    ws.set_column(3, 3, 14)
+    ws.set_column(4, 4, 20)
+    ws.set_column(5, 5, 12)
+    ws.set_column(6, 6, 30)
+    ws.set_column(7, 7, 28)
+    ws.set_column(8, 8, 14)
+    ws.set_column(9, 10, 20)
+    ws.set_column(11, 11, 15)
+    ws.set_column(12, 12, 18)
+    ws.set_column(13, 13, 18)
+    ws.set_column(14, 14, 30)
+    ws.freeze_panes(linha_cabecalho + 1, 1)
     wb.close()
     return buffer.getvalue()

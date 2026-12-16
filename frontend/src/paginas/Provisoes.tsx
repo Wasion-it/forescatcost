@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { AvisoErro, Cabecalho, Carregando, Notificacao } from "../componentes/comuns";
 import { api, baixar, query } from "../lib/api";
 import { useTipos } from "../lib/consultas";
 import { brl, data, mesCurto, primeiroDiaMes } from "../lib/formato";
+import { MARGEM_PROVISAO_PCT } from "../lib/margem";
 import type { Provisao } from "../lib/tipos";
 
 type Visao = "mensal" | "por-processo" | "por-tipo";
@@ -14,6 +15,14 @@ const VISOES: { id: Visao; rotulo: string; coluna: string }[] = [
   { id: "por-processo", rotulo: "Por processo", coluna: "Processo" },
   { id: "por-tipo", rotulo: "Por tipo", coluna: "Tipo de importação" },
 ];
+
+/** Valor realizado (faturas dos itens já fechados); traço quando nada foi fechado. */
+function Realizado({ valor, atual = false }: { valor: string | undefined; atual?: boolean }) {
+  const zero = Number(valor ?? 0) === 0;
+  return (
+    <td className={`num col-realizado${atual ? " coluna-atual" : ""}${zero ? " suave" : ""}`}>{zero ? "–" : brl(valor)}</td>
+  );
+}
 
 export function Provisoes() {
   const [params, setParams] = useSearchParams();
@@ -45,7 +54,7 @@ export function Provisoes() {
     setExportando(true);
     setErroExport(null);
     try {
-      await baixar(`/provisoes/${visao}/excel${query(filtros)}`, `provisao-${visao}.xlsx`);
+      await baixar(`/provisoes/excel${query(filtros)}`, "provisoes.xlsx");
       setAviso("Planilha exportada.");
     } catch (e) {
       setErroExport(e);
@@ -61,9 +70,14 @@ export function Provisoes() {
     <>
       <Cabecalho
         titulo="Provisões"
-        descricao="Desembolso previsto por mês de competência, a partir do cálculo vigente de cada processo não cancelado."
+        descricao="Desembolso previsto por mês de competência, a partir do cálculo vigente de cada processo não cancelado. O realizado soma as faturas dos itens já fechados, no mês em que foram provisionados."
         acoes={
-          <button className="botao botao-primario" onClick={exportar} disabled={exportando || !r.data}>
+          <button
+            className="botao botao-primario"
+            onClick={exportar}
+            disabled={exportando || !r.data || r.data.linhas.length === 0}
+            title={`Lista completa em aba única com todas as provisões de cada processo no período filtrado, incluindo provisionado + ${MARGEM_PROVISAO_PCT}% e realizado`}
+          >
             {exportando ? "Exportando…" : "Exportar planilha"}
           </button>
         }
@@ -121,21 +135,39 @@ export function Provisoes() {
               <caption className="sr-only">Provisão {VISOES.find((v) => v.id === visao)!.rotulo.toLowerCase()}</caption>
               <thead>
                 <tr>
-                  <th scope="col">{coluna}</th>
+                  <th scope="col" rowSpan={2}>
+                    {coluna}
+                  </th>
                   {visao === "por-processo" && (
                     <>
-                      <th scope="col">IP</th>
-                      <th scope="col">Data</th>
+                      <th scope="col" rowSpan={2}>
+                        IP
+                      </th>
+                      <th scope="col" rowSpan={2}>
+                        Data
+                      </th>
                     </>
                   )}
                   {r.data.competencias.map((c) => (
-                    <th scope="col" className={`num${c === mesAtual ? " coluna-atual" : ""}`} key={c}>
+                    <th scope="colgroup" colSpan={2} className={`num mes-par${c === mesAtual ? " coluna-atual" : ""}`} key={c}>
                       {mesCurto(c)}
                     </th>
                   ))}
-                  <th scope="col" className="num">
+                  <th scope="colgroup" colSpan={2} className="num mes-par">
                     Total
                   </th>
+                </tr>
+                <tr className="sub-cabecalho">
+                  {[...r.data.competencias, "total"].map((c) => (
+                    <Fragment key={c}>
+                      <th scope="col" className="num mes-inicio">
+                        Provisionado
+                      </th>
+                      <th scope="col" className="num col-realizado">
+                        Realizado
+                      </th>
+                    </Fragment>
+                  ))}
                 </tr>
               </thead>
               <tbody>
@@ -157,11 +189,15 @@ export function Provisoes() {
                       </>
                     )}
                     {r.data!.competencias.map((c) => (
-                      <td className={`num${c === mesAtual ? " coluna-atual" : ""}${Number(ln.valores[c]) === 0 ? " suave" : ""}`} key={c}>
-                        {Number(ln.valores[c]) === 0 ? "–" : brl(ln.valores[c])}
-                      </td>
+                      <Fragment key={c}>
+                        <td className={`num mes-inicio${c === mesAtual ? " coluna-atual" : ""}${Number(ln.valores[c]) === 0 ? " suave" : ""}`}>
+                          {Number(ln.valores[c]) === 0 ? "–" : brl(ln.valores[c])}
+                        </td>
+                        <Realizado valor={ln.realizados[c]} atual={c === mesAtual} />
+                      </Fragment>
                     ))}
-                    <td className="num">{brl(ln.total)}</td>
+                    <td className="num mes-inicio">{brl(ln.total)}</td>
+                    <Realizado valor={ln.total_realizado} />
                   </tr>
                 ))}
               </tbody>
@@ -171,11 +207,15 @@ export function Provisoes() {
                     Total
                   </th>
                   {r.data.competencias.map((c) => (
-                    <td className={`num${c === mesAtual ? " coluna-atual" : ""}`} key={c}>
-                      {brl(r.data!.totais[c])}
-                    </td>
+                    <Fragment key={c}>
+                      <td className={`num mes-inicio${c === mesAtual ? " coluna-atual" : ""}`}>{brl(r.data!.totais[c])}</td>
+                      <td className={`num col-realizado${c === mesAtual ? " coluna-atual" : ""}`}>
+                        {brl(r.data!.totais_realizados[c])}
+                      </td>
+                    </Fragment>
                   ))}
-                  <td className="num valor-provisionado">{brl(r.data.total)}</td>
+                  <td className="num mes-inicio valor-provisionado">{brl(r.data.total)}</td>
+                  <td className="num col-realizado">{brl(r.data.total_realizado)}</td>
                 </tr>
               </tfoot>
             </table>

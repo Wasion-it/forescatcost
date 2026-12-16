@@ -14,7 +14,11 @@ class Settings(BaseSettings):
     jwt_segredo: str = _SEGREDO_DEV
     jwt_algoritmo: str = "HS256"
     jwt_expiracao_minutos: int = 480
-    cors_origens: list[str] = ["http://localhost:5173"]
+    cors_origens: list[str] = [
+        "http://127.0.0.1:3000",
+        "http://localhost:3000",
+        "http://localhost:5173",
+    ]
 
     # --- LDAP / Active Directory (login de usuários comuns; o admin local continua por senha)
     ldap_enabled: bool = False

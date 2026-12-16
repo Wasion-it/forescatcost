@@ -63,6 +63,11 @@ class ImportacaoEntrada(BaseModel):
         return self
 
 
+class ImportacaoNova(ImportacaoEntrada):
+    # Provisão sem invoice: processo cujos dados foram copiados (não muda depois da criação)
+    origem_id: UUID | None = None
+
+
 class ImportacaoAtualizacao(ImportacaoEntrada):
     versao: int
 
@@ -108,6 +113,12 @@ class RefNome(BaseModel):
 
 class TipoRef(RefNome):
     codigo: str
+
+
+class OrigemRef(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    numero_processo: str
 
 
 class CalculoItemSaida(BaseModel):
@@ -182,6 +193,7 @@ class ImportacaoResumo(BaseModel):
     calculo_desatualizado: bool
     total_provisionado: Decimal | None
     atualizado_em: datetime
+    origem_id: UUID | None = None
 
 
 class ImportacaoDetalhe(ImportacaoEntrada):
@@ -202,6 +214,7 @@ class ImportacaoDetalhe(ImportacaoEntrada):
     transportadora_local: RefNome | None
     despachante: RefNome | None
     terminal: RefNome | None
+    origem: OrigemRef | None = None
     calculo_vigente: CalculoSaida | None = None
     despesas_fechadas: list[DespesaFechada] = []
 

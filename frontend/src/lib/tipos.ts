@@ -81,6 +81,16 @@ export interface ImportacaoEntrada {
   observacoes: string | null;
 }
 
+/** Criação: com origem_id, é uma provisão sem invoice baseada naquele processo. */
+export interface ImportacaoNova extends ImportacaoEntrada {
+  origem_id: Id | null;
+}
+
+export interface OrigemRef {
+  id: Id;
+  numero_processo: string;
+}
+
 export interface CalculoItem {
   componente_codigo: string;
   componente_nome: string;
@@ -133,6 +143,8 @@ export interface Importacao extends ImportacaoEntrada {
   transportadora_local: RefNome | null;
   despachante: RefNome | null;
   terminal: RefNome | null;
+  /** Processo usado como base, quando este é uma provisão sem invoice. */
+  origem: OrigemRef | null;
   calculo_vigente: Calculo | null;
   /** Itens da despesa já fechados, cada um com a sua fatura (os demais estão pendentes). */
   despesas_fechadas: DespesaFechada[];
@@ -163,6 +175,7 @@ export interface ImportacaoResumo {
   calculo_desatualizado: boolean;
   total_provisionado: Decimal | null;
   atualizado_em: string;
+  origem_id: Id | null;
 }
 
 export interface Pagina<T> {
@@ -190,7 +203,10 @@ export interface LinhaProvisao {
   tipo_codigo?: string;
   tipo_nome?: string;
   valores: Record<string, Decimal>;
+  /** Faturas dos itens já fechados, na competência em que foram provisionados. */
+  realizados: Record<string, Decimal>;
   total: Decimal;
+  total_realizado: Decimal;
 }
 
 export interface Provisao {
@@ -198,6 +214,8 @@ export interface Provisao {
   linhas: LinhaProvisao[];
   totais: Record<string, Decimal>;
   total: Decimal;
+  totais_realizados: Record<string, Decimal>;
+  total_realizado: Decimal;
 }
 
 export interface Dashboard {

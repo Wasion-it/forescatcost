@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { PERM, useAuth } from "../../auth/Autenticacao";
 import { AvisoErro, Cabecalho, Carregando } from "../../componentes/comuns";
 import { api, ErroApi } from "../../lib/api";
 import { useDespachantes, useTerminais, useTipos, useTransportadoras } from "../../lib/consultas";
 import { brl, paraDecimal, paraEdicao } from "../../lib/formato";
-import type { Importacao, ImportacaoEntrada } from "../../lib/tipos";
+import type { Importacao, ImportacaoEntrada, ImportacaoNova } from "../../lib/tipos";
 
 // Campos numéricos são editados como texto pt-BR e convertidos no envio
 const DECIMAIS = [
@@ -68,6 +68,23 @@ function deImportacao(i: Importacao): Formulario {
   return f;
 }
 
+/**
+ * Provisão sem invoice: copia os dados do processo base (inclusive o câmbio) e deixa em branco
+ * o que identifica aquele processo ou o sistema estima (IP, invoice, Siscomex, armazenagem aérea).
+ */
+function deBase(i: Importacao): Formulario {
+  return {
+    ...deImportacao(i),
+    numero_ip: "",
+    numero_invoice: "",
+    data_ip: hojeLocal(),
+    data_prevista: "",
+    valor_siscomex: "",
+    valor_armazenagem_aerea: "",
+    observacoes: "",
+  };
+}
+
 function paraEnvio(f: Formulario): { corpo: ImportacaoEntrada | null; erros: Record<string, string> } {
   const erros: Record<string, string> = {};
   const corpo: Record<string, unknown> = { ...f };
@@ -113,19 +130,52 @@ export function FormularioImportacao() {
     enabled: editando,
   });
 
+  // /importacoes/nova?base=<id>: provisão sem invoice com os dados de outro processo
+  const [busca] = useSearchParams();
+  const baseId = editando ? null : busca.get("base");
+  const base = useQuery({
+    queryKey: ["importacao", baseId],
+    queryFn: () => api.get<Importacao>(`/importacoes/${baseId}`),
+    enabled: Boolean(baseId),
+  });
+
   // Processo novo: a data da IP já vem com a data de hoje (pode ser alterada ou apagada)
   const [f, setF] = useState<Formulario>(() => (id ? VAZIO : { ...VAZIO, data_ip: hojeLocal() }));
   const [errosLocais, setErrosLocais] = useState<Record<string, string>>({});
+  // Vínculos do processo base que hoje estão inativos (ficam em branco na cópia)
+  const [inativos, setInativos] = useState<string[]>([]);
+  const baseAplicada = useRef<string | null>(null);
 
   useEffect(() => {
     if (existente.data) setF(deImportacao(existente.data));
   }, [existente.data]);
 
+  useEffect(() => {
+    if (!base.data || !tipos.data || !transportadoras.data || !despachantes.data || !terminais.data) return;
+    if (baseAplicada.current === base.data.id) return;
+    baseAplicada.current = base.data.id;
+    const novo = deBase(base.data);
+    const fora: string[] = [];
+    const conferir = (campo: keyof Formulario, ativos: { id: string; ativo?: boolean }[], rotulo: string) => {
+      const valor = novo[campo];
+      if (valor && !ativos.some((o) => o.id === valor && o.ativo !== false)) {
+        (novo as Record<string, unknown>)[campo] = "";
+        fora.push(rotulo);
+      }
+    };
+    conferir("tipo_importacao_id", tipos.data, "Tipo de importação");
+    conferir("transportadora_local_id", transportadoras.data, "Transportadora local");
+    conferir("despachante_id", despachantes.data, "Despachante");
+    conferir("terminal_id", terminais.data, "Terminal");
+    setF(novo);
+    setInativos(fora);
+  }, [base.data, tipos.data, transportadoras.data, despachantes.data, terminais.data]);
+
   const salvar = useMutation({
     mutationFn: async ({ corpo }: { corpo: ImportacaoEntrada; calcular: boolean }) =>
       editando
         ? api.put<Importacao>(`/importacoes/${id}`, { ...corpo, versao: existente.data!.versao })
-        : api.post<Importacao>("/importacoes", corpo),
+        : api.post<Importacao>("/importacoes", { ...corpo, origem_id: base.data?.id ?? null } satisfies ImportacaoNova),
     onSuccess: (imp, { calcular }) => {
       cliente.invalidateQueries({ queryKey: ["importacoes"] });
       cliente.setQueryData(["importacao", imp.id], imp);
@@ -179,8 +229,14 @@ export function FormularioImportacao() {
 
   if (editando && existente.isLoading) return <Carregando />;
   if (existente.error) return <AvisoErro erro={existente.error} />;
+  if (baseId && base.error) return <AvisoErro erro={base.error} titulo="Não foi possível carregar o processo base" />;
+  if (baseId && baseAplicada.current !== base.data?.id) return <Carregando texto="Copiando os dados do processo base…" />;
 
-  const titulo = editando ? `Editar ${existente.data?.numero_processo}` : "Nova importação";
+  const titulo = editando
+    ? `Editar ${existente.data?.numero_processo}`
+    : base.data
+      ? "Nova provisão sem invoice"
+      : "Nova importação";
   // Fechado ou com algum item da despesa já fechado: o cálculo vigente fica congelado
   const fechado = existente.data?.status === "FECHADO" || (existente.data?.despesas_fechadas.length ?? 0) > 0;
   const usaUSD = f.moeda_invoice === "USD" || f.moeda_frete === "USD";
@@ -253,6 +309,23 @@ export function FormularioImportacao() {
               ? "A despesa deste processo está fechada. Ele não pode mais ser editado."
               : "Este processo já tem despesa fechada. Ele não pode mais ser editado."}
           </p>
+        </div>
+      )}
+      {base.data && (
+        <div className="aviso aviso-atencao" style={{ marginBottom: "var(--e-5)" }}>
+          <div>
+            <p>
+              Dados copiados de <Link to={`/importacoes/${base.data.id}`}>{base.data.numero_processo}</Link> (
+              {base.data.tipo_importacao.nome}), com o câmbio dele. Número da IP, número da invoice, data prevista,
+              Taxa Siscomex, armazenagem aérea e observações ficaram em branco, e a data da IP é a de hoje. Revise os
+              valores antes de salvar.
+            </p>
+            {inativos.length > 0 && (
+              <p>
+                Ficaram em branco porque estão inativos hoje: {inativos.join(", ")}.
+              </p>
+            )}
+          </div>
         </div>
       )}
       {existente.data?.status === "CALCULADO" && !fechado && (

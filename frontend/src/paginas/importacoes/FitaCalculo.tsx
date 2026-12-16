@@ -24,9 +24,12 @@ const ROTULOS_VARIAVEIS: Record<string, string> = {
   arm_aerea_manual: "Armazenagem aérea informada",
 };
 
-/** Diferença realizado − provisionado em reais, sem erro de ponto flutuante. */
+/**
+ * Diferença realizado − (provisionado + margem) em reais, sem erro de ponto flutuante.
+ * Positiva: a fatura passou do valor aprovado com a margem.
+ */
 function diferenca(provisionado: number, realizado: number): number {
-  return (Math.round(realizado * 100) - Math.round(provisionado * 100)) / 100;
+  return (Math.round(realizado * 100) - Math.round(comMargem(provisionado) * 100)) / 100;
 }
 
 function textoDiferenca(d: number): string {
@@ -110,7 +113,9 @@ export function FitaCalculo({ calculo, competenciaPrincipal, animar = false, rea
         {comRealizado && (
           <>
             <span className="num">Realizado</span>
-            <span className="num">Diferença</span>
+            <span className="num" title={`Realizado menos provisionado + ${MARGEM_PROVISAO_PCT}%`}>
+              Diferença
+            </span>
           </>
         )}
       </div>
@@ -236,7 +241,11 @@ export function FitaCalculo({ calculo, competenciaPrincipal, animar = false, rea
           <strong className="num">{brl(geral.soma)}</strong>
           <em
             className={`num${classeDiferenca(geral.dif)}`}
-            title={geral.todos ? "Realizado menos provisionado" : "Realizado menos provisionado, só dos itens já fechados"}
+            title={
+              geral.todos
+                ? `Realizado menos provisionado + ${MARGEM_PROVISAO_PCT}%`
+                : `Realizado menos provisionado + ${MARGEM_PROVISAO_PCT}%, só dos itens já fechados`
+            }
           >
             {textoDiferenca(geral.dif)}
           </em>

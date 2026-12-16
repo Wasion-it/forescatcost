@@ -23,6 +23,7 @@ from app.modules.importacoes.schemas import (
     FechamentoItem,
     ImportacaoAtualizacao,
     ImportacaoEntrada,
+    ImportacaoNova,
 )
 
 CAMPOS_EDITAVEIS = [campo for campo in ImportacaoEntrada.model_fields if campo not in {"versao"}]
@@ -62,9 +63,19 @@ def _verificar_duplicidade(db: Session, dados: ImportacaoEntrada, ignorar_id: uu
 
 
 def criar(db: Session, dados: ImportacaoEntrada, usuario: Usuario) -> Importacao:
+    """Cria o processo em rascunho. Com `origem_id` (ImportacaoNova), é uma provisão sem invoice
+    baseada naquele processo: os dados vêm copiados pela tela e o vínculo fica registrado."""
     _validar_referencias(db, dados)
     _verificar_duplicidade(db, dados, None)
-    imp = Importacao(**dados.model_dump(), criado_por=usuario.id, status="RASCUNHO")
+    origem_id = dados.origem_id if isinstance(dados, ImportacaoNova) else None
+    if origem_id is not None and db.get(Importacao, origem_id) is None:
+        raise ErroNegocio("Processo de origem não encontrado")
+    imp = Importacao(
+        **dados.model_dump(exclude={"origem_id"}),
+        origem_id=origem_id,
+        criado_por=usuario.id,
+        status="RASCUNHO",
+    )
     db.add(imp)
     try:
         db.flush()

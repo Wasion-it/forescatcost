@@ -26,32 +26,44 @@ def _periodo_padrao(de: date | None, ate: date | None) -> tuple[date, date]:
     return (de or hoje - relativedelta(months=2), ate or hoje + relativedelta(months=3))
 
 
-@router.get("/provisoes/{visao}")
-def consultar(visao: Visao, db: DB, _: Ler, de: date | None = None, ate: date | None = None,
-              tipo: str | None = None):  # fmt: skip
+def _exportar_planilha(
+    db: Session, usuario: Usuario, de: date | None, ate: date | None, tipo: str | None
+) -> Response:
     de, ate = _periodo_padrao(de, ate)
-    funcao = service.VISOES[visao][0]
-    return serializar(funcao(db, de, ate, tipo))
-
-
-@router.get("/provisoes/{visao}/excel")
-def exportar(visao: Visao, db: DB, usuario: Ler, de: date | None = None, ate: date | None = None,
-             tipo: str | None = None):  # fmt: skip
-    de, ate = _periodo_padrao(de, ate)
-    dados = service.VISOES[visao][0](db, de, ate, tipo)
+    linhas = service.linhas_para_excel(db, de, ate, tipo)
     tipo_nome = "Todos"
     if tipo:
         tipo_nome = (
             db.scalar(select(TipoImportacao.nome).where(TipoImportacao.codigo == tipo)) or tipo
         )
     filtros = f"competência {de:%m/%Y} a {ate:%m/%Y}; tipo: {tipo_nome}"
-    conteudo = service.gerar_excel(visao, dados, filtros, usuario.nome)
-    nome = f"provisao-{visao}-{de:%Y%m}-{ate:%Y%m}.xlsx"
+    conteudo = service.gerar_excel(linhas, filtros, usuario.nome)
+    nome = f"provisoes-{de:%Y%m}-{ate:%Y%m}.xlsx"
     return Response(
         content=conteudo,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{nome}"'},
     )
+
+
+# Antes de "/provisoes/{visao}": rota única da planilha detalhada por processo
+@router.get("/provisoes/excel")
+def exportar(db: DB, usuario: Ler, de: date | None = None, ate: date | None = None,
+             tipo: str | None = None):  # fmt: skip
+    return _exportar_planilha(db, usuario, de, ate, tipo)
+
+
+@router.get("/provisoes/{visao}")
+def consultar(visao: Visao, db: DB, _: Ler, de: date | None = None, ate: date | None = None,
+              tipo: str | None = None):  # fmt: skip
+    de, ate = _periodo_padrao(de, ate)
+    return serializar(service.VISOES[visao](db, de, ate, tipo))
+
+
+@router.get("/provisoes/{visao}/excel")
+def exportar_visao(visao: Visao, db: DB, usuario: Ler, de: date | None = None,
+                   ate: date | None = None, tipo: str | None = None):  # fmt: skip
+    return _exportar_planilha(db, usuario, de, ate, tipo)
 
 
 @router.get("/dashboard")
