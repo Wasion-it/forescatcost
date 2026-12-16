@@ -98,6 +98,7 @@ def test_adicionar_ativo_cobra_honorario_de_900(client, pcm, refs, payload):
     assert itens["DESPACHANTE"]["valor"] == "900.00"
     assert itens["II"]["valor"] == "0.00"
     assert itens["PIS"]["valor"] == "1260.00"  # alíquotas copiadas de Uso e Consumo
+    assert itens["ICMS"]["valor"] == "0.00"  # só Uso e Consumo tem ICMS
 
 
 def test_taxa_de_liberacao_varia_por_processo(client, pcm, payload):
@@ -195,6 +196,36 @@ def test_validacoes_de_entrada(client, pcm, payload):
     assert client.post("/api/v1/importacoes", json=so_prevista, headers=pcm).status_code == 201
 
 
+def test_numero_da_invoice_e_opcional_aparado_e_pesquisavel(client, pcm, payload):
+    com = {**payload, "numero_ip": f"IP-26-{next(_seq):04d}", "numero_invoice": "  INV-ZX-4471  "}
+    r = client.post("/api/v1/importacoes", json=com, headers=pcm)
+    assert r.status_code == 201
+    criado = r.json()
+    assert criado["numero_invoice"] == "INV-ZX-4471"
+
+    # a mesma invoice pode aparecer em outro processo (embarque parcial)
+    outro = {**com, "numero_ip": f"IP-26-{next(_seq):04d}"}
+    assert client.post("/api/v1/importacoes", json=outro, headers=pcm).status_code == 201
+
+    # a pesquisa da lista encontra pelo número da invoice e devolve o campo no resumo
+    lista = client.get("/api/v1/importacoes", params={"q": "ZX-4471"}, headers=pcm).json()
+    assert lista["total"] == 2
+    assert all(i["numero_invoice"] == "INV-ZX-4471" for i in lista["itens"])
+
+    # vazio vira nulo e o campo não é obrigatório
+    vazio = {**payload, "numero_ip": f"IP-26-{next(_seq):04d}", "numero_invoice": "   "}
+    r = client.post("/api/v1/importacoes", json=vazio, headers=pcm)
+    assert r.status_code == 201
+    assert r.json()["numero_invoice"] is None
+
+    # edição altera o número
+    atual = client.get(f"/api/v1/importacoes/{criado['id']}", headers=pcm).json()
+    corpo = {**com, "numero_invoice": "INV-ZX-9999", "versao": atual["versao"]}
+    r = client.put(f"/api/v1/importacoes/{criado['id']}", json=corpo, headers=pcm)
+    assert r.status_code == 200
+    assert r.json()["numero_invoice"] == "INV-ZX-9999"
+
+
 def test_ip_duplicada(client, pcm, payload):
     _criar(client, pcm, payload)
     r = client.post("/api/v1/importacoes", json=payload, headers=pcm)
@@ -235,20 +266,45 @@ def test_provisao_cancelamento_e_excel(client, pcm, financeiro, payload):
     por_tipo = client.get("/api/v1/provisoes/por-tipo", params=params, headers=financeiro).json()
     assert por_tipo["linhas"][0]["chave"] == "USO_CONSUMO"
 
-    r = client.get("/api/v1/provisoes/mensal/excel", params=params, headers=financeiro)
-    assert r.status_code == 200
-    planilha = load_workbook(io.BytesIO(r.content)).active
-    ultima = planilha.max_row
-    assert planilha.cell(ultima, 1).value == "Total"
-    # Excel armazena números em ponto flutuante; comparamos em centavos
-    valor_excel = Decimal(str(planilha.cell(ultima, planilha.max_column).value))
-    assert valor_excel.quantize(Decimal("0.01")) == total
+    for rota in (
+        "/api/v1/provisoes/excel",
+        "/api/v1/provisoes/mensal/excel",
+        "/api/v1/provisoes/por-processo/excel",
+    ):
+        r = client.get(rota, params=params, headers=financeiro)
+        assert r.status_code == 200
+        wb = load_workbook(io.BytesIO(r.content))
+        assert wb.sheetnames == ["Provisões"]
+        planilha = wb.active
+        cabecalho = [c.value for c in planilha[5]]
+        assert cabecalho[:10] == [
+            "Processo",
+            "IP",
+            "Invoice",
+            "Data",
+            "Tipo",
+            "Modal",
+            "Grupo",
+            "Componente",
+            "Competência",
+            "Provisionado",
+        ]
+        assert "DI/DUIMP" not in cabecalho
+        ultima = planilha.max_row
+        assert planilha.cell(ultima, 1).value == "Total"
+        # Coluna 10 = Provisionado, Coluna 14 = Realizado (nada fechado ainda)
+        valor_excel = Decimal(str(planilha.cell(ultima, 10).value))
+        assert valor_excel.quantize(Decimal("0.01")) == total
+        assert planilha.cell(ultima, 14).value == 0
+        assert planilha.cell(ultima, 15).value is None
 
-    r = client.get("/api/v1/provisoes/por-processo/excel", params=params, headers=financeiro)
-    assert r.status_code == 200
-    cabecalho = [c.value for c in load_workbook(io.BytesIO(r.content)).active[5]]  # linha 5
-    assert "IP" in cabecalho
-    assert "DI/DUIMP" not in cabecalho
+        processos_linhas = [planilha.cell(lin, 1).value for lin in range(6, ultima)]
+        componentes_linhas = [planilha.cell(lin, 8).value for lin in range(6, ultima)]
+        assert set(processos_linhas) == {imp["numero_processo"]}
+        assert "CIF" not in componentes_linhas
+        assert "Imposto de Importação (suspenso)" in componentes_linhas
+        assert "ICMS" in componentes_linhas
+        assert "Frete internacional" in componentes_linhas
 
     r = client.post(
         f"/api/v1/importacoes/{imp['id']}/cancelar",
@@ -258,6 +314,99 @@ def test_provisao_cancelamento_e_excel(client, pcm, financeiro, payload):
     assert r.json()["status"] == "CANCELADO"
     depois = client.get("/api/v1/provisoes/mensal", params=params, headers=financeiro).json()
     assert Decimal(depois["total"]) == 0
+
+
+def test_excel_provisoes_agrupa_por_processo_respeita_data_e_faturas(
+    client, pcm, financeiro, refs, payload
+):
+    # Dia 20 joga o TCIF para 09/2027, enquanto os demais itens ficam em 08/2027
+    p1 = _criar(
+        client,
+        pcm,
+        {
+            **payload,
+            "numero_ip": f"IP-26-{next(_seq):04d}",
+            "numero_invoice": "INV-P1",
+            "data_ip": "2027-08-20",
+        },
+    )
+    client.post(f"/api/v1/importacoes/{p1['id']}/calculos", json={}, headers=pcm)
+    p1_det = client.get(f"/api/v1/importacoes/{p1['id']}", headers=pcm).json()
+    client.post(
+        f"/api/v1/importacoes/{p1['id']}/despesas/PIS/fechar",
+        json={"versao": p1_det["versao"], "numero_fatura": "FT-PIS-01", "valor": "1300.00"},
+        headers=pcm,
+    )
+
+    p2 = _criar(
+        client,
+        pcm,
+        {
+            **payload,
+            "numero_ip": f"IP-26-{next(_seq):04d}",
+            "numero_invoice": "INV-P2",
+            "data_ip": "2027-08-22",
+            "tipo_importacao_id": refs["tipos"]["ADICIONAR_ATIVO"],
+        },
+    )
+    client.post(f"/api/v1/importacoes/{p2['id']}/calculos", json={}, headers=pcm)
+
+    # Só agosto: TCIF (competência 09/2027) fica fora e o total bate com a tela em 08/2027
+    so_agosto = {"de": "2027-08-01", "ate": "2027-08-01"}
+    mensal_ago = client.get("/api/v1/provisoes/mensal", params=so_agosto, headers=financeiro).json()
+    wb_ago = load_workbook(
+        io.BytesIO(
+            client.get("/api/v1/provisoes/excel", params=so_agosto, headers=financeiro).content
+        )
+    ).active
+    ultima_ago = wb_ago.max_row
+    comps_ago = [wb_ago.cell(lin, 8).value for lin in range(6, ultima_ago)]
+    assert "TCIF (SUFRAMA)" not in comps_ago
+    total_ago_excel = Decimal(str(wb_ago.cell(ultima_ago, 10).value)).quantize(Decimal("0.01"))
+    assert total_ago_excel == Decimal(mensal_ago["total"])
+    assert Decimal(str(wb_ago.cell(ultima_ago, 14).value)).quantize(Decimal("0.01")) == Decimal(
+        "1300.00"
+    )
+    assert "pendente(s)" in (wb_ago.cell(ultima_ago, 12).value or "")
+
+    # Agosto a setembro: traz o TCIF junto aos demais itens de cada processo na mesma aba
+    ago_set = {"de": "2027-08-01", "ate": "2027-09-01"}
+    wb_periodo = load_workbook(
+        io.BytesIO(
+            client.get("/api/v1/provisoes/excel", params=ago_set, headers=financeiro).content
+        )
+    ).active
+    ultima_per = wb_periodo.max_row
+    linhas_proc = [wb_periodo.cell(lin, 1).value for lin in range(6, ultima_per)]
+    # Todos os itens de p1 vêm juntos antes dos itens de p2
+    ultimo_p1 = max(i for i, p in enumerate(linhas_proc) if p == p1["numero_processo"])
+    primeiro_p2 = min(i for i, p in enumerate(linhas_proc) if p == p2["numero_processo"])
+    assert ultimo_p1 < primeiro_p2
+
+    linhas_pis = [
+        lin
+        for lin in range(6, ultima_per)
+        if wb_periodo.cell(lin, 1).value == p1["numero_processo"]
+        and wb_periodo.cell(lin, 8).value == "PIS importação"
+    ]
+    assert len(linhas_pis) == 1
+    ln_pis = linhas_pis[0]
+    assert wb_periodo.cell(ln_pis, 3).value == "INV-P1"
+    assert wb_periodo.cell(ln_pis, 12).value == "Fechada"
+    assert wb_periodo.cell(ln_pis, 13).value == "FT-PIS-01"
+    assert Decimal(str(wb_periodo.cell(ln_pis, 14).value)).quantize(Decimal("0.01")) == Decimal(
+        "1300.00"
+    )
+
+    # Filtro por tipo traz apenas o processo daquele tipo
+    so_ativo = {**ago_set, "tipo": "ADICIONAR_ATIVO"}
+    wb_tipo = load_workbook(
+        io.BytesIO(
+            client.get("/api/v1/provisoes/excel", params=so_ativo, headers=financeiro).content
+        )
+    ).active
+    procs_tipo = {wb_tipo.cell(lin, 1).value for lin in range(6, wb_tipo.max_row)}
+    assert procs_tipo == {p2["numero_processo"]}
 
 
 def test_auditoria_registra_usuario_e_campos(client, pcm, admin, payload):

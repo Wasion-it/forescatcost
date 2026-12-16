@@ -57,6 +57,7 @@ export type StatusImportacao = "RASCUNHO" | "CALCULADO" | "FECHADO" | "CANCELADO
 
 export interface ImportacaoEntrada {
   numero_ip: string | null;
+  numero_invoice: string | null;
   data_ip: string | null;
   data_prevista: string | null;
   tipo_importacao_id: Id;
@@ -78,6 +79,16 @@ export interface ImportacaoEntrada {
   despachante_id: Id | null;
   terminal_id: Id | null;
   observacoes: string | null;
+}
+
+/** Criação: com origem_id, é uma provisão sem invoice baseada naquele processo. */
+export interface ImportacaoNova extends ImportacaoEntrada {
+  origem_id: Id | null;
+}
+
+export interface OrigemRef {
+  id: Id;
+  numero_processo: string;
 }
 
 export interface CalculoItem {
@@ -119,7 +130,9 @@ export interface Importacao extends ImportacaoEntrada {
   status: StatusImportacao;
   calculo_desatualizado: boolean;
   motivo_cancelamento: string | null;
+  /** Total realizado, data e responsável: preenchidos quando o último item da despesa é fechado. */
   valor_fatura: Decimal | null;
+  /** Só em processos fechados antes do fechamento por item; hoje o número fica em cada item. */
   numero_fatura: string | null;
   fechado_em: string | null;
   fechado_por_nome: string | null;
@@ -130,8 +143,10 @@ export interface Importacao extends ImportacaoEntrada {
   transportadora_local: RefNome | null;
   despachante: RefNome | null;
   terminal: RefNome | null;
+  /** Processo usado como base, quando este é uma provisão sem invoice. */
+  origem: OrigemRef | null;
   calculo_vigente: Calculo | null;
-  /** Valor realizado de cada item, informado no fechamento (vazio em processos fechados só com o total). */
+  /** Itens da despesa já fechados, cada um com a sua fatura (os demais estão pendentes). */
   despesas_fechadas: DespesaFechada[];
 }
 
@@ -142,12 +157,16 @@ export interface DespesaFechada {
   ordem: number;
   provisionado: Decimal;
   valor: Decimal;
+  numero_fatura: string;
+  fechado_em: string;
+  fechado_por_nome: string | null;
 }
 
 export interface ImportacaoResumo {
   id: Id;
   numero_processo: string;
   numero_ip: string | null;
+  numero_invoice: string | null;
   data_referencia: string | null;
   data_ip: string | null;
   tipo_importacao: TipoImportacao;
@@ -156,6 +175,7 @@ export interface ImportacaoResumo {
   calculo_desatualizado: boolean;
   total_provisionado: Decimal | null;
   atualizado_em: string;
+  origem_id: Id | null;
 }
 
 export interface Pagina<T> {
@@ -183,7 +203,10 @@ export interface LinhaProvisao {
   tipo_codigo?: string;
   tipo_nome?: string;
   valores: Record<string, Decimal>;
+  /** Faturas dos itens já fechados, na competência em que foram provisionados. */
+  realizados: Record<string, Decimal>;
   total: Decimal;
+  total_realizado: Decimal;
 }
 
 export interface Provisao {
@@ -191,6 +214,8 @@ export interface Provisao {
   linhas: LinhaProvisao[];
   totais: Record<string, Decimal>;
   total: Decimal;
+  totais_realizados: Record<string, Decimal>;
+  total_realizado: Decimal;
 }
 
 export interface Dashboard {

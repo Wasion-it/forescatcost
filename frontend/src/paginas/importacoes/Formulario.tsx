@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { PERM, useAuth } from "../../auth/Autenticacao";
 import { AvisoErro, Cabecalho, Carregando } from "../../componentes/comuns";
 import { api, ErroApi } from "../../lib/api";
 import { useDespachantes, useTerminais, useTipos, useTransportadoras } from "../../lib/consultas";
 import { brl, paraDecimal, paraEdicao } from "../../lib/formato";
-import type { Importacao, ImportacaoEntrada } from "../../lib/tipos";
+import type { Importacao, ImportacaoEntrada, ImportacaoNova } from "../../lib/tipos";
 
 // Campos numéricos são editados como texto pt-BR e convertidos no envio
 const DECIMAIS = [
@@ -24,6 +24,7 @@ const CASAS: Record<CampoDecimal, number> = {
 
 const VAZIO: Formulario = {
   numero_ip: "",
+  numero_invoice: "",
   data_ip: "",
   data_prevista: "",
   tipo_importacao_id: "",
@@ -47,6 +48,14 @@ const VAZIO: Formulario = {
   observacoes: "",
 };
 
+// Data local de hoje (AAAA-MM-DD), sem o deslocamento de fuso do toISOString()
+function hojeLocal(): string {
+  const d = new Date();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
+
 function deImportacao(i: Importacao): Formulario {
   const f = { ...VAZIO };
   for (const k of Object.keys(VAZIO) as (keyof Formulario)[]) {
@@ -57,6 +66,23 @@ function deImportacao(i: Importacao): Formulario {
   f.qtd_itens = String(i.qtd_itens);
   f.qtd_containers = String(i.qtd_containers);
   return f;
+}
+
+/**
+ * Provisão sem invoice: copia os dados do processo base (inclusive o câmbio) e deixa em branco
+ * o que identifica aquele processo ou o sistema estima (IP, invoice, Siscomex, armazenagem aérea).
+ */
+function deBase(i: Importacao): Formulario {
+  return {
+    ...deImportacao(i),
+    numero_ip: "",
+    numero_invoice: "",
+    data_ip: hojeLocal(),
+    data_prevista: "",
+    valor_siscomex: "",
+    valor_armazenagem_aerea: "",
+    observacoes: "",
+  };
 }
 
 function paraEnvio(f: Formulario): { corpo: ImportacaoEntrada | null; erros: Record<string, string> } {
@@ -79,7 +105,7 @@ function paraEnvio(f: Formulario): { corpo: ImportacaoEntrada | null; erros: Rec
   for (const k of ["valor_invoice", "valor_frete"] as const) if (corpo[k] === null) erros[k] = "Obrigatório";
   if (!f.tipo_importacao_id) erros.tipo_importacao_id = "Selecione o tipo";
   for (const k of [
-    "numero_ip", "data_ip", "data_prevista", "transportadora_local_id",
+    "numero_ip", "numero_invoice", "data_ip", "data_prevista", "transportadora_local_id",
     "despachante_id", "terminal_id", "observacoes",
   ] as const) {
     if (corpo[k] === "") corpo[k] = null;
@@ -104,18 +130,52 @@ export function FormularioImportacao() {
     enabled: editando,
   });
 
-  const [f, setF] = useState<Formulario>(VAZIO);
+  // /importacoes/nova?base=<id>: provisão sem invoice com os dados de outro processo
+  const [busca] = useSearchParams();
+  const baseId = editando ? null : busca.get("base");
+  const base = useQuery({
+    queryKey: ["importacao", baseId],
+    queryFn: () => api.get<Importacao>(`/importacoes/${baseId}`),
+    enabled: Boolean(baseId),
+  });
+
+  // Processo novo: a data da IP já vem com a data de hoje (pode ser alterada ou apagada)
+  const [f, setF] = useState<Formulario>(() => (id ? VAZIO : { ...VAZIO, data_ip: hojeLocal() }));
   const [errosLocais, setErrosLocais] = useState<Record<string, string>>({});
+  // Vínculos do processo base que hoje estão inativos (ficam em branco na cópia)
+  const [inativos, setInativos] = useState<string[]>([]);
+  const baseAplicada = useRef<string | null>(null);
 
   useEffect(() => {
     if (existente.data) setF(deImportacao(existente.data));
   }, [existente.data]);
 
+  useEffect(() => {
+    if (!base.data || !tipos.data || !transportadoras.data || !despachantes.data || !terminais.data) return;
+    if (baseAplicada.current === base.data.id) return;
+    baseAplicada.current = base.data.id;
+    const novo = deBase(base.data);
+    const fora: string[] = [];
+    const conferir = (campo: keyof Formulario, ativos: { id: string; ativo?: boolean }[], rotulo: string) => {
+      const valor = novo[campo];
+      if (valor && !ativos.some((o) => o.id === valor && o.ativo !== false)) {
+        (novo as Record<string, unknown>)[campo] = "";
+        fora.push(rotulo);
+      }
+    };
+    conferir("tipo_importacao_id", tipos.data, "Tipo de importação");
+    conferir("transportadora_local_id", transportadoras.data, "Transportadora local");
+    conferir("despachante_id", despachantes.data, "Despachante");
+    conferir("terminal_id", terminais.data, "Terminal");
+    setF(novo);
+    setInativos(fora);
+  }, [base.data, tipos.data, transportadoras.data, despachantes.data, terminais.data]);
+
   const salvar = useMutation({
     mutationFn: async ({ corpo }: { corpo: ImportacaoEntrada; calcular: boolean }) =>
       editando
         ? api.put<Importacao>(`/importacoes/${id}`, { ...corpo, versao: existente.data!.versao })
-        : api.post<Importacao>("/importacoes", corpo),
+        : api.post<Importacao>("/importacoes", { ...corpo, origem_id: base.data?.id ?? null } satisfies ImportacaoNova),
     onSuccess: (imp, { calcular }) => {
       cliente.invalidateQueries({ queryKey: ["importacoes"] });
       cliente.setQueryData(["importacao", imp.id], imp);
@@ -169,9 +229,16 @@ export function FormularioImportacao() {
 
   if (editando && existente.isLoading) return <Carregando />;
   if (existente.error) return <AvisoErro erro={existente.error} />;
+  if (baseId && base.error) return <AvisoErro erro={base.error} titulo="Não foi possível carregar o processo base" />;
+  if (baseId && baseAplicada.current !== base.data?.id) return <Carregando texto="Copiando os dados do processo base…" />;
 
-  const titulo = editando ? `Editar ${existente.data?.numero_processo}` : "Nova importação";
-  const fechado = existente.data?.status === "FECHADO";
+  const titulo = editando
+    ? `Editar ${existente.data?.numero_processo}`
+    : base.data
+      ? "Nova provisão sem invoice"
+      : "Nova importação";
+  // Fechado ou com algum item da despesa já fechado: o cálculo vigente fica congelado
+  const fechado = existente.data?.status === "FECHADO" || (existente.data?.despesas_fechadas.length ?? 0) > 0;
   const usaUSD = f.moeda_invoice === "USD" || f.moeda_frete === "USD";
   const usaCNY = f.moeda_invoice === "CNY" || f.moeda_frete === "CNY";
 
@@ -237,10 +304,31 @@ export function FormularioImportacao() {
 
       {fechado && (
         <div className="aviso aviso-atencao" style={{ marginBottom: "var(--e-5)" }}>
-          <p>A despesa deste processo está fechada. Ele não pode mais ser editado.</p>
+          <p>
+            {existente.data?.status === "FECHADO"
+              ? "A despesa deste processo está fechada. Ele não pode mais ser editado."
+              : "Este processo já tem despesa fechada. Ele não pode mais ser editado."}
+          </p>
         </div>
       )}
-      {existente.data?.status === "CALCULADO" && (
+      {base.data && (
+        <div className="aviso aviso-atencao" style={{ marginBottom: "var(--e-5)" }}>
+          <div>
+            <p>
+              Dados copiados de <Link to={`/importacoes/${base.data.id}`}>{base.data.numero_processo}</Link> (
+              {base.data.tipo_importacao.nome}), com o câmbio dele. Número da IP, número da invoice, data prevista,
+              Taxa Siscomex, armazenagem aérea e observações ficaram em branco, e a data da IP é a de hoje. Revise os
+              valores antes de salvar.
+            </p>
+            {inativos.length > 0 && (
+              <p>
+                Ficaram em branco porque estão inativos hoje: {inativos.join(", ")}.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+      {existente.data?.status === "CALCULADO" && !fechado && (
         <div className="aviso aviso-atencao" style={{ marginBottom: "var(--e-5)" }}>
           <p>Este processo já foi calculado. Depois de salvar, recalcule para atualizar a provisão.</p>
         </div>
@@ -257,7 +345,12 @@ export function FormularioImportacao() {
             { placeholder: "IP-26-0001", maxLength: 30 },
             "Identificador da provisão. Deixe em branco se ainda não foi gerado",
           )}
-          {campoTexto("data_ip", "Data da IP", { type: "date" })}
+          {campoTexto(
+            "data_ip",
+            "Data da IP",
+            { type: "date" },
+            "Vem com a data de hoje. Altere se a IP foi gerada em outro dia",
+          )}
           {campoTexto("data_prevista", "Data prevista", { type: "date" }, "Usada para a competência enquanto não houver data da IP")}
           {seletor("tipo_importacao_id", "Tipo de importação", tipos.data ?? [], "Selecione")}
           <Campo id="modal" rotulo="Modal">
@@ -282,6 +375,12 @@ export function FormularioImportacao() {
           <h2 id="sec-valores">Valores e câmbio</h2>
         </div>
         <div className="painel-corpo grade-campos">
+          {campoTexto(
+            "numero_invoice",
+            "Número da invoice",
+            { placeholder: "INV-2026-0001", maxLength: 60 },
+            "Identifica a fatura comercial do fornecedor",
+          )}
           {campoNumero("valor_invoice", "Valor da invoice")}
           <Campo id="moeda_invoice" rotulo="Moeda da invoice">
             <select id="moeda_invoice" className="entrada" value={f.moeda_invoice} onChange={(e) => atualizar("moeda_invoice", e.target.value)}>
@@ -307,7 +406,9 @@ export function FormularioImportacao() {
             "Deixe em branco para o sistema estimar pelo nº de itens (tabela oficial). Informe só se já souber o valor real.",
           )}
           {f.modal === "AEREO" &&
-            campoNumero("valor_armazenagem_aerea", "Armazenagem aérea (R$)", "Informada manualmente até a regra ser definida")}
+            campoNumero("valor_armazenagem_aerea", "Armazenagem aérea (R$)",
+              "Deixe em branco para o sistema calcular (percentual do CIF + tarifa por kg). Informe só se já souber o valor real.",
+            )}
           <div className="largo previa-cif" aria-live="polite">
             <span>
               Invoice <strong className="num">{Number.isFinite(previa.invoice) ? brl(previa.invoice) : "–"}</strong>
